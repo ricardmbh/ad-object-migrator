@@ -1,0 +1,19 @@
+# Normaliza los finales de linea segun el tipo de contenido.
+# En el repositorio siempre se guarda LF; eol solo define como se escribe al hacer checkout.
+* text=auto
+
+# PowerShell: CRLF, que es lo que espera Windows PowerShell 5.1
+*.ps1   text eol=crlf
+*.psd1  text eol=crlf
+
+# Documentacion y datos: LF
+*.md    text eol=lf
+*.csv   text eol=lf
+*.xml   text eol=lf
+
+# Binarios: nunca convertir
+*.exe   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.zip   binary

@@ -129,6 +129,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 - [`docs/arquitectura.md`](docs/arquitectura.md) — diseño y flujo
 - [`docs/auditoria.md`](docs/auditoria.md) — revisión técnica y hallazgos
 - [`docs/roadmap.md`](docs/roadmap.md) — siguientes versiones
+- [`CHANGELOG.md`](CHANGELOG.md) — historial de versiones
 
 ## Roadmap
 
