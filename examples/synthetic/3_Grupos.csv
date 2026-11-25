@@ -1,0 +1,4 @@
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"GG-Soporte","gg-soporte","Global","Security","Equipo de soporte técnico","","OU=Grupos,OU=Empresa,DC=destino,DC=local"
+"GD-All-Users","gd-all-users","Universal","Distribution","Lista de distribución general","todos@destino.example","OU=Grupos,OU=Empresa,DC=destino,DC=local"
+"DL-Avisos","dl-avisos","DomainLocal","Distribution","Avisos internos","","OU=Grupos,OU=Empresa,DC=destino,DC=local"

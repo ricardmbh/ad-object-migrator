@@ -1,0 +1,5 @@
+"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"
+"gg-soporte","usuario.uno","user","CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"gg-soporte","usuario.dos","user","CN=Usuario Dos,OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"gd-all-users","usuario.tres","user","CN=Usuario Tres,OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"gd-all-users","Proveedor Ejemplo","contact","CN=Proveedor Ejemplo,OU=Contactos,OU=Empresa,DC=destino,DC=local"

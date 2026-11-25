@@ -1,0 +1,36 @@
+# Datos reales de directorio: NUNCA subir
+examples/*.csv
+examples/*.xml
+
+# Ejecutables compilados: se publican solo como Release, nunca en el arbol
+*.exe
+
+# Salidas y registros
+output/
+logs/
+*.log
+
+# Configuración local
+config.psd1
+*.local.psd1
+
+# Credenciales
+*.cred
+*.cred.xml
+secrets*
+.env
+
+# Caché de la herramienta
+cache/
+AD_Migration_Cache/
+
+# Sistema
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Excepciones: solo las muestras sintéticas
+!examples/synthetic/
+!examples/synthetic/**

@@ -1,0 +1,6 @@
+"Name","DistinguishedName"
+"Empresa Ejemplo","OU=Empresa,DC=destino,DC=local"
+"Usuarios","OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"Grupos","OU=Grupos,OU=Empresa,DC=destino,DC=local"
+"Contactos","OU=Contactos,OU=Empresa,DC=destino,DC=local"
+"Soporte","OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local"

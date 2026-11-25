@@ -1,0 +1,3 @@
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Proveedor Ejemplo","Proveedor Ejemplo","Ana","Ejemplo","ana.ejemplo@proveedor.example","Contacto de proveedor","OU=Contactos,OU=Empresa,DC=destino,DC=local"
+"Soporte Externo","Soporte Externo","Luis","Demo","soporte@externo.example","Mesa de ayuda externa","OU=Contactos,OU=Empresa,DC=destino,DC=local"

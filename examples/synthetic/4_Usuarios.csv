@@ -1,0 +1,4 @@
+"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"
+"Usuario Uno","Usuario Uno Ejemplo","Usuario","Uno","usuario.uno","usuario.uno@destino.example","Sistemas","Administrador de redes","Cuenta de ejemplo","+1 555 0100","True","OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"Usuario Dos","Usuario Dos Ejemplo","Usuario","Dos","usuario.dos","usuario.dos@destino.example","Sistemas","Técnico de soporte","Cuenta de ejemplo","+1 555 0101","True","OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local"
+"Usuario Tres","Usuario Tres Ejemplo","Usuario","Tres","usuario.tres","usuario.tres@destino.example","Operaciones","Analista","Cuenta deshabilitada de ejemplo","","False","OU=Usuarios,OU=Empresa,DC=destino,DC=local"
