@@ -225,7 +225,7 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 ## 10. Ejecutable
 
 - 49.152 bytes, **sin firma digital** (`NotSigned`), `FileDescription: "AD Export Tool"`, versión `0.0.0.0`.
-- EmbeBe el script completo (contiene `New-ADUser`, `Export-RemoteData`, `AD_Migration_Cache`).
+- Embebe el script completo (contiene `New-ADUser`, `Export-RemoteData`, `AD_Migration_Cache`).
 - Consecuencias: SmartScreen y antivirus lo marcarán como sospechoso; no es reproducible; impide revisión por terceros.
 
 **Recomendación:** publicar el `.ps1` como fuente principal y, si quieres un `.exe`, generarlo con `ps2exe` en un pipeline documentado (`build.ps1`) y firmarlo.

@@ -122,8 +122,8 @@ Para un caso con etiquetas no alineadas posicionalmente, se puede ajustar el map
 .\src\AD-Migration-Studio.ps1
 
 # Opción B: ejecutable
-# No se versiona en el repositorio; se publica como Release de GitHub
-# (compilado desde el mismo .ps1 y sin firma digital todavía).
+# No hay binario publicado todavía: el .exe se genera aparte con PS2EXE,
+# no se firma y no se versiona en el repositorio.
 ```
 
 Menú:
@@ -172,7 +172,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 - La contraseña es **compartida** por todas las cuentas, que se crean habilitadas. Se mitiga con el cambio obligatorio en el próximo inicio de sesión, pero existe una ventana de riesgo: para producción conviene habilitar las cuentas por lotes o generar una contraseña por usuario.
 - La herramienta **no modifica** la política de contraseñas del dominio.
 - Cada objeto se registra en el informe CSV con estado `OK`, `Omitido` o `Error`; las membresías de cuentas de equipo o de objetos no creados se marcan como `Omitido` con el motivo, y los errores reales quedan como `Error`.
-- El `.exe` **no está firmado**: SmartScreen y algunos antivirus lo marcarán como sospechoso.
+- Si generas un `.exe` con PS2EXE, no estará firmado: SmartScreen y algunos antivirus lo marcarán como sospechoso.
 
 ## Documentación
 

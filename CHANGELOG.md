@@ -37,8 +37,7 @@ Primera versión publicada en GitHub.
 
 ### Cambiado
 
-- El ejecutable deja de versionarse en el repositorio (`.gitignore` + `.gitattributes`); se
-  distribuirá como Release.
+- El ejecutable deja de versionarse en el repositorio (`.gitignore` + `.gitattributes`).
 - `.gitignore` bloquea además cualquier `*.exe` y la caché de la herramienta.
 
 ### Seguridad
