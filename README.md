@@ -50,8 +50,8 @@ Resumen al terminar la importación:
 
 ![Resumen final de la importación](docs/img/resumen.png)
 
-> Las capturas se tomaron sobre la v2.3. La v2.3.1 no cambia nada visible en pantalla: solo
-> añade la comprobación de credenciales canceladas y de OU destino inexistente.
+> Las barras negras tapan el nombre del dominio y las etiquetas internas; todo lo demás es la
+> salida literal de la herramienta.
 
 ### Informe de ejemplo
 
