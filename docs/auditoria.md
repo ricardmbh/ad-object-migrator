@@ -1,6 +1,7 @@
 # Auditoría técnica — AD Migration Studio v2.3
 
-> Revisión estática de `src/AD-Migration-Studio.ps1` (574 líneas, v2.3) y, en su momento, del ejecutable `src/AD-Migration-Studio-latest.exe` (49.152 bytes).
+> Revisión estática de `src/AD-Migration-Studio.ps1` (574 líneas en el momento de la revisión) y, en su momento, del ejecutable `src/AD-Migration-Studio-latest.exe` (49.152 bytes).
+> Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.3.1 el script tiene 663 líneas y parte del código citado ya se ha reescrito o eliminado.
 > El `.exe` **ya no está en el repositorio**: se retiró a una carpeta local y `*.exe` está en `.gitignore`.
 > **No se ejecutó contra Active Directory**: no había dominio disponible. Los hallazgos de lógica están verificados por lectura; los de comportamiento deben confirmarse en un laboratorio.
 

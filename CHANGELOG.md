@@ -3,6 +3,21 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El proyecto usa [versionado semántico](https://semver.org/lang/es/) `MAJOR.MINOR.PATCH`.
 
+## [2.3.1] - 2026-12-07
+
+### Corregido
+
+- **Diálogo de credenciales cancelado**: si se cierra `Get-Credential` o el host no puede
+  mostrarlo, la herramienta avisa de que no hay credenciales y cancela la conexión. Antes
+  continuaba y fallaba más adelante con un mensaje engañoso sobre un argumento nulo.
+- **OU destino inexistente**: la comprobación de CN duplicado de los usuarios ya no deja
+  escapar un error en rojo de `Get-ADObject` cuando la OU del usuario no existe en el destino.
+  El usuario se registra como `Error` con el motivo (`OU destino no accesible o inexistente`) y
+  la importación continúa con el siguiente.
+  `-ErrorAction SilentlyContinue` no silenciaba ese fallo porque se produce al resolver
+  `-SearchBase`, antes de aplicar el filtro. El bloque de contactos ya lo trataba así; el de
+  usuarios no.
+
 ## [2.3.0] - 2026-11-25
 
 Primera versión publicada en GitHub.

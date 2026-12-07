@@ -1,6 +1,6 @@
 # Arquitectura — AD Migration Studio
 
-> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión publicada (v2.3) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). Las secciones marcadas como propuesta (modo simulación, rollback, contraseña por usuario, configuración externa) **no están implementadas** todavía.
+> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión publicada (v2.3.1) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). Las secciones marcadas como propuesta (modo simulación, rollback, contraseña por usuario, configuración externa) **no están implementadas** todavía.
 
 ## 1. Alcance
 

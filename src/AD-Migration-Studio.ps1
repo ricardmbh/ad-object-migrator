@@ -89,7 +89,7 @@ function Convert-DomainText {
 function Show-Header {
     Clear-Host
     Write-Host "==========================================================" -ForegroundColor Cyan
-    Write-Host "        ACTIVE DIRECTORY MIGRATION STUDIO v2.3            " -ForegroundColor Cyan
+    Write-Host "        ACTIVE DIRECTORY MIGRATION STUDIO v2.3.1          " -ForegroundColor Cyan
     Write-Host "   Dominio Local (Destino): $($Global:TargetSuffix)" -ForegroundColor Green
     Write-Host "==========================================================" -ForegroundColor Cyan
 }
@@ -99,6 +99,10 @@ function Get-SourceConnection {
     $script:SourceServer = Read-Host "Nombre FQDN o IP del Servidor/Dominio Origen (ej. dc1.origen.local)"
     Write-Host "Ingrese las credenciales del Administrador del dominio ORIGEN:" -ForegroundColor Yellow
     $script:SourceCred = Get-Credential
+    if (-not $script:SourceCred) {
+        Write-Host "[ERROR] No se proporcionaron credenciales. Se cancela la conexion." -ForegroundColor Red
+        return $false
+    }
     
     # Probar conexion remota
     Write-Host "`nProbando conexion remota con $script:SourceServer..." -ForegroundColor Cyan
@@ -458,11 +462,24 @@ function Import-LocalData {
         $cnFiltro = $cnBase -replace "'", "''"
 
         $usuarioExistente = Get-ADUser -Filter "SamAccountName -eq '$sam'" -ErrorAction SilentlyContinue
+
+        # Get-ADObject falla al resolver -SearchBase si la OU destino no existe, y ese error no lo
+        # silencia -ErrorAction (salta antes de aplicar el filtro): se captura para no romper la consola.
+        $cnOcupado = $null
+        if (-not $usuarioExistente) {
+            try {
+                $cnOcupado = Get-ADObject -Filter "Name -eq '$cnFiltro'" -SearchBase $targetOU -ErrorAction Stop
+            } catch {
+                Add-Result -Object $sam -Type 'Usuario' -Status 'Error' -Message "OU destino no accesible o inexistente: $targetOU"
+                continue
+            }
+        }
+
         if ($usuarioExistente) {
             $mapUsuarios[$samOrigen.ToLower()] = [string](@($usuarioExistente)[0].SamAccountName)
             $mapUsuarios[$sam.ToLower()] = [string](@($usuarioExistente)[0].SamAccountName)
             Add-Result -Object $sam -Type 'Usuario' -Status 'Omitido' -Message 'Ya existia en destino'
-        } elseif (Get-ADObject -Filter "Name -eq '$cnFiltro'" -SearchBase $targetOU -ErrorAction SilentlyContinue) {
+        } elseif ($cnOcupado) {
             # Hay un objeto con ese CN pero no es esta cuenta: no se duplica, se reporta
             Add-Result -Object $sam -Type 'Usuario' -Status 'Omitido' -Message "CN '$cnBase' ya existe en '$targetOU' y no corresponde a este sAMAccountName; revisar manualmente"
         } else {

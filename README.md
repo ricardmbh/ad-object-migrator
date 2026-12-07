@@ -4,7 +4,7 @@
 
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
-- **Versión:** 2.3 (menú interactivo de consola)
+- **Versión:** 2.3.1 (menú interactivo de consola)
 - **Estado:** funcional; usada en una migración real entre bosques distintos
 - **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
 - **Autor:** Ricard Miguel Barzaga Herrera
@@ -28,6 +28,56 @@
    - Aplica una **contraseña inicial** definida por el administrador con **cambio obligatorio en el próximo inicio de sesión**
    - Restaura las membresías, incluidas las de contactos y grupos anidados
 3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy` y cuentas integradas conocidas.
+
+## Demo
+
+La herramienta necesita un dominio real, así que aquí hay dos materiales distintos y conviene no
+confundirlos: las **capturas** son de una ejecución real, con el dominio tapado; el **informe**
+es sintético, creado a mano para mostrar los tres estados posibles.
+
+### Capturas
+
+Menú principal:
+
+![Menú principal de la herramienta](docs/img/menu.png)
+
+Los requisitos de contraseña se leen de la política del dominio destino y se muestran **antes**
+de pedirla:
+
+![Requisitos de contraseña mostrados antes de solicitarla](docs/img/requisitos.png)
+
+Resumen al terminar la importación:
+
+![Resumen final de la importación](docs/img/resumen.png)
+
+> Las capturas se tomaron sobre la v2.3. La v2.3.1 no cambia nada visible en pantalla: solo
+> añade la comprobación de credenciales canceladas y de OU destino inexistente.
+
+### Informe de ejemplo
+
+Extracto de [`examples/synthetic/resultado_20261125_093000.csv`](examples/synthetic/resultado_20261125_093000.csv),
+con datos ficticios (los mensajes largos van abreviados):
+
+| Object | Type | Status | Message |
+|---|---|---|---|
+| `OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local` | OU | `OK` | |
+| `Proveedor Ejemplo` | Contacto | `OK` | |
+| `GG-Soporte` | Grupo | `OK` | |
+| `GD-All-Users` | Grupo | `Omitido` | Ya existia en destino |
+| `usuario.uno` | Usuario | `OK` | |
+| `usuario.cuatro` | Usuario | `Omitido` | CN ya existe en la OU destino y no corresponde a este sAMAccountName; revisar manualmente |
+| `usuario.tres` | Usuario | `Error` | La contrasena no cumple los requisitos de la politica del dominio |
+| `GG-Soporte <- usuario.uno` | Membresia | `OK` | |
+| `GG-Soporte <- PC-CONTABILIDAD$` | Membresia | `Omitido` | Cuenta de equipo: no se migran equipos |
+
+El texto va tal cual lo escribe la herramienta: ASCII puro, sin acentos, porque así se evitan
+problemas de codificación entre consolas y versiones de PowerShell.
+
+### Cómo leer el informe
+
+- `OK` — el objeto se creó o la membresía se añadió.
+- `Omitido` — no era aplicable o ya existía; el motivo va en la columna `Message`.
+- `Error` — fallo real que hay que corregir antes de repetir la importación.
 
 ## Referencias al dominio anterior
 
@@ -99,7 +149,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 | `metadata.xml` | OldDomainFQDN, OldDomainDN |
 | `resultado_AAAAMMDD_HHMMSS.csv` | Object, Type, Status, Message (informe de la importación) |
 
-## Qué no hace (versión 2.3)
+## Qué no hace
 
 | Limitación | Nota |
 |---|---|
@@ -136,6 +186,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 - **v2.1 (aplicada)** — informe CSV de resultados, contraseña con `-AsSecureString`, eliminación del cambio de política, mapas SAM/DN para membresías
 - **v2.2 (aplicada)** — requisitos de contraseña visibles y leídos de la política del dominio, CN saneado y sin colisiones, membresías de equipos/objetos no creados clasificadas como `Omitido`
 - **v2.3 (aplicada)** — sustitución de etiquetas del dominio antiguo en nombres, SAM, correos, descripciones y DNs, con límite de palabra e idempotencia
+- **v2.3.1 (aplicada)** — comprobación de credenciales canceladas y de OU destino inexistente antes de crear cada usuario
 - **v2.4** — `Start-Transcript`, `-WhatIf`, rollback con registro de DN creados
 - **v3.0** — GUI WPF para administradores noveles
 - **v3.1** — migración de perfiles de usuario
