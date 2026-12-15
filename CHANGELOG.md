@@ -3,6 +3,52 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El proyecto usa [versionado semántico](https://semver.org/lang/es/) `MAJOR.MINOR.PATCH`.
 
+## [2.3.2] - 2026-12-14
+
+Versión de mantenimiento: **sin cambios de comportamiento**. Mismos mensajes, mismos CSV,
+mismo informe CSV. Lo que cambia es cómo está organizado el código y que ahora se puede
+probar sin un dominio.
+
+### Añadido
+
+- `tests/AD-Migration-Studio.Tests.ps1`: **65 pruebas Pester 5.7.1** sobre la lógica pura
+  (traducción de etiquetas del dominio, saneado y truncado de SAM y CN, rutas de OU,
+  requisitos y validación de la contraseña inicial, resolución de membresías y resumen del
+  informe) más integración con las muestras de `examples/synthetic/`.
+- `.github/workflows/ci.yml`: PSScriptAnalyzer (solo errores) y Pester en `windows-latest`,
+  en cada push y en cada pull request. Badge en el `README`.
+
+### Cambiado
+
+- La lógica de importación se separó en funciones puras que reciben el mapa y los datos por
+  parámetro: `Convert-SafeSamAccountName`, `Convert-SafeCommonName`,
+  `Convert-DistinguishedPath`, `Get-ParentContainerPath`, `Resolve-ContactTargetOu`,
+  `Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget` y
+  `Get-ResultSummary`.
+- El estado del script pasa de `$Global:` a `$script:`, y el mapa de etiquetas deja de ser una
+  variable global oculta.
+- `#Requires -Modules ActiveDirectory` y `#Requires -RunAsAdministrator` se sustituyen por
+  comprobaciones en tiempo de ejecución (`Test-MigrationPrerequisites`), con mensajes claros
+  en lugar de un error de carga.
+- `Get-ADDomain` sale de la carga del archivo: ahora vive en `Initialize-MigrationEnvironment`
+  y solo se ejecuta al lanzar el script. Cierra el hallazgo §8-M1 de la auditoría.
+- El menú no se ejecuta al cargar el archivo con dot-sourcing
+  (`$MyInvocation.InvocationName -ne '.'`).
+- La versión deja de estar escrita a mano en el banner: `$script:StudioVersion`, con una
+  prueba que impide volver a duplicarla.
+
+### Documentado (no corregido)
+
+Cuatro hallazgos detectados al escribir las pruebas. Dos quedan fijados por test para que no
+se arreglen ni se olviden por accidente; los cuatro pasan a la v2.4 (ver `docs/auditoria.md`
+§13):
+
+- El SAM de grupo se trunca a 256 caracteres, pero el límite real de `sAMAccountName` es 20.
+- El truncado del SAM de usuario a 20 no comprueba colisiones: dos cuentas pueden acabar con
+  el mismo SAM y sus membresías se asignan a la primera.
+- En contactos solo se escapa la coma del RDN.
+- El nombre de OU traducido puede no coincidir con el RDN del DN calculado.
+
 ## [2.3.1] - 2026-12-07
 
 ### Corregido

@@ -1,12 +1,15 @@
 # AD Migration Studio
 
+[![CI](https://github.com/ricardmbh/ad-object-migrator/actions/workflows/ci.yml/badge.svg)](https://github.com/ricardmbh/ad-object-migrator/actions/workflows/ci.yml)
+
 **Herramienta en PowerShell para migrar la estructura de un bosque de Active Directory a otro.**
 
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
-- **Versión:** 2.3.1 (menú interactivo de consola)
+- **Versión:** 2.3.2 (menú interactivo de consola)
 - **Estado:** funcional; usada en una migración real entre bosques distintos
 - **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
+- **Pruebas:** 65 pruebas Pester sobre la lógica pura, sin dominio ni módulo `ActiveDirectory`
 - **Autor:** Ricard Miguel Barzaga Herrera
 - **Licencia:** MIT
 
@@ -109,7 +112,7 @@ Para un caso con etiquetas no alineadas posicionalmente, se puede ajustar el map
 ## Requisitos
 
 - Windows PowerShell 5.1
-- Módulo `ActiveDirectory` (RSAT)
+- Módulo `ActiveDirectory` (RSAT). Se comprueba al arrancar: si falta, la herramienta lo indica y no llega a mostrar el menú (antes fallaba al cargar el archivo)
 - Ejecutar en un equipo del **dominio destino** (la escritura usa el DC predeterminado)
 - Credenciales de administrador del dominio **origen**
 - Privilegios delegados en el destino: crear OU, contactos, grupos y usuarios. **No se modifica la política de contraseñas del dominio**, así que no se requieren permisos de nivel de dominio.
@@ -149,6 +152,26 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 | `metadata.xml` | OldDomainFQDN, OldDomainDN |
 | `resultado_AAAAMMDD_HHMMSS.csv` | Object, Type, Status, Message (informe de la importación) |
 
+## Tests
+
+La lógica que no toca Active Directory está separada en funciones puras, así que se prueba **sin dominio y sin el módulo `ActiveDirectory`**:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Path .\tests -Output Detailed"
+```
+
+- **65 pruebas Pester 5.7.1**: traducción de etiquetas del dominio (límite de palabra, mayúsculas, idempotencia), saneado y truncado de `sAMAccountName` y de CN, rutas de OU, requisitos y validación de la contraseña inicial, resolución de membresías (usuarios, grupos anidados, contactos, cuentas de equipo) y resumen del informe.
+- **Integración** con las muestras de `examples/synthetic/`: OUs sin etiquetas del origen, SAM válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los tres estados.
+- Dos pruebas fijan **a propósito** fallos conocidos pendientes de la v2.4 (colisión de SAM al truncar a 20 caracteres y límite real de `sAMAccountName` en grupos). Ver `docs/auditoria.md` §13.
+
+Para probar sin ejecutar el menú, el script se carga con dot-sourcing y no tiene efectos secundarios:
+
+```powershell
+. .\src\AD-Migration-Studio.ps1   # no muestra el menú ni lee el dominio
+```
+
+Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ejecuta **PSScriptAnalyzer (solo errores)** y **Pester** en `windows-latest` en cada push y en cada pull request. El análisis estático se limita a errores porque la herramienta es de consola y usa `Write-Host` y `Clear-Host` de forma deliberada; los avisos de estilo se revisan a mano.
+
 ## Qué no hace
 
 | Limitación | Nota |
@@ -179,6 +202,8 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 - [`docs/arquitectura.md`](docs/arquitectura.md) — diseño y flujo
 - [`docs/auditoria.md`](docs/auditoria.md) — revisión técnica y hallazgos
 - [`docs/roadmap.md`](docs/roadmap.md) — siguientes versiones
+- [`tests/`](tests/) — pruebas Pester de la lógica pura
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — integración continua
 - [`CHANGELOG.md`](CHANGELOG.md) — historial de versiones
 
 ## Roadmap
@@ -187,6 +212,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 - **v2.2 (aplicada)** — requisitos de contraseña visibles y leídos de la política del dominio, CN saneado y sin colisiones, membresías de equipos/objetos no creados clasificadas como `Omitido`
 - **v2.3 (aplicada)** — sustitución de etiquetas del dominio antiguo en nombres, SAM, correos, descripciones y DNs, con límite de palabra e idempotencia
 - **v2.3.1 (aplicada)** — comprobación de credenciales canceladas y de OU destino inexistente antes de crear cada usuario
+- **v2.3.2 (aplicada)** — funciones puras con parámetros, carga sin dominio (dot-sourcing sin menú), comprobaciones de requisitos en tiempo de ejecución, versión en variable única, 65 pruebas Pester y CI con PSScriptAnalyzer
 - **v2.4** — `Start-Transcript`, `-WhatIf`, rollback con registro de DN creados
 - **v3.0** — GUI WPF para administradores noveles
 - **v3.1** — migración de perfiles de usuario

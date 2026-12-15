@@ -1,0 +1,53 @@
+name: CI
+
+# Analisis estatico y pruebas de la logica pura.
+# No necesita Active Directory ni credenciales: el script detecta el
+# dot-sourcing y no ejecuta el menu ni toca el dominio.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  calidad:
+    name: PSScriptAnalyzer + Pester
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar modulos de prueba
+        shell: pwsh
+        run: |
+          Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+
+      - name: Analisis estatico (solo errores)
+        shell: pwsh
+        run: |
+          # Solo Severity Error a proposito: la herramienta es una consola y usa
+          # Write-Host y Clear-Host en toda la interfaz. Los avisos de estilo
+          # (PSAvoidUsingWriteHost, PSUseSingularNouns...) se revisan a mano,
+          # no bloquean la integracion.
+          $resultados = Invoke-ScriptAnalyzer -Path ./src -Recurse -Severity Error
+          if ($resultados) {
+            $resultados | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+            throw "PSScriptAnalyzer encontro $($resultados.Count) error(es)."
+          }
+          Write-Host "PSScriptAnalyzer: 0 errores."
+
+      - name: Pruebas Pester
+        shell: pwsh
+        run: |
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config

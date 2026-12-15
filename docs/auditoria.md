@@ -1,7 +1,7 @@
-# Auditoría técnica — AD Migration Studio v2.3
+﻿# Auditoría técnica — AD Migration Studio v2.3
 
 > Revisión estática de `src/AD-Migration-Studio.ps1` (574 líneas en el momento de la revisión) y, en su momento, del ejecutable `src/AD-Migration-Studio-latest.exe` (49.152 bytes).
-> Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.3.1 el script tiene 663 líneas y parte del código citado ya se ha reescrito o eliminado.
+> Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.3.2 el script tiene 910 líneas (663 en la v2.3.1) tras el refactor descrito en §13.
 > El `.exe` **ya no está en el repositorio**: se retiró a una carpeta local y `*.exe` está en `.gitignore`.
 > **No se ejecutó contra Active Directory**: no había dominio disponible. Los hallazgos de lógica están verificados por lectura; los de comportamiento deben confirmarse en un laboratorio.
 
@@ -23,10 +23,15 @@ Parches aplicados (0 errores de parseo tras cada cambio):
 | §6.2 DN de contacto reconstruido con el nombre original | **Corregido**: mapa `DN origen / nombre → DN real creado` |
 | §M3 CN de usuario sin sanear y con colisiones | **Corregido (v2.2)**: CN saneado; si el CN ya existe en la OU destino, se omite y se reporta |
 | Referencias al dominio anterior en nombres, SAM y correos | **Corregido (v2.3)**: mapa de etiquetas FQDN con límite de palabra, conservación de mayúsculas e idempotencia |
+| §8 M1 `Get-ADDomain` se ejecuta al cargar el script | **Corregido (v2.3.2)**: se mueve a `Initialize-MigrationEnvironment`; el archivo se puede cargar fuera de un dominio |
+| §9 Versión escrita a mano en el banner | **Corregido (v2.3.2)**: `$script:StudioVersion`, con test que impide duplicarla |
+| §9 Lógica no testeable | **Mitigado (v2.3.2)**: funciones puras con parámetros y 65 pruebas Pester; la interfaz sigue usando `Write-Host` |
+| §11 P3 Tests Pester + PSScriptAnalyzer en CI | **Hecho (v2.3.2)**: `tests/` y `.github/workflows/ci.yml` |
 | §7 Cuentas de servicio y privilegiadas | **Pendiente** (P1) |
 | §8–§9 Medio y bajo | **Pendiente** (P2) |
+| §13 Hallazgos nuevos de la v2.3.2 | **Detectados y documentados**; pendientes de v2.4 |
 
-Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas con una contraseña compartida (mitigado por el cambio obligatorio), y siguen sin existir `-WhatIf`, rollback ni log de sesión.
+Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas con una contraseña compartida (mitigado por el cambio obligatorio), siguen sin existir `-WhatIf`, rollback ni log de sesión, y los cuatro hallazgos de §13 siguen abiertos.
 
 ---
 
@@ -215,8 +220,8 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 
 - `param()` vacío: no acepta parámetros (`-CacheDir`, `-SourceServer`, `-WhatIf`).
 - `Clear-Host` y `pause` impiden ejecución desatendida o desde ISE.
-- `Write-Host` en lugar de `Write-Information`/`Write-Progress`: no testeable.
-- Versión "v2.0" escrita a mano en el banner.
+- `Write-Host` en lugar de `Write-Information`/`Write-Progress`: la lógica pura ya es testeable (v2.3.2), la interfaz no.
+- ~~Versión "v2.0" escrita a mano en el banner~~ — corregido en la v2.3.2 (`$script:StudioVersion`).
 - Sin `Set-StrictMode -Version Latest`.
 - Sin `[CmdletBinding(SupportsShouldProcess)]`.
 
@@ -244,13 +249,75 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 | **P1** | `-WhatIf` con `SupportsShouldProcess` | 2 h |
 | **P2** | Rollback con registro de DN creados | 3 h |
 | **P2** | Separar lógica de UI (funciones con parámetros, sin `Read-Host` dentro) | 4 h |
-| **P3** | Tests Pester + PSScriptAnalyzer en CI | 4 h |
+| **P3** | Tests Pester + PSScriptAnalyzer en CI | **hecho en v2.3.2** |
 | **P3** | GUI WPF | 2–3 días |
 
 ---
 
 ## 12. Lo que hay que decir en una entrevista
 
-> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir. Sé dónde están sus límites: no migra contraseñas ni perfiles, y la versión actual todavía no tiene modo simulación ni rollback, que es lo siguiente que voy a añadir."
+> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir. Separé la lógica que no depende del directorio y la cubrí con 65 pruebas automáticas que corren en integración continua, sin necesidad de un dominio. Sé dónde están sus límites: no migra contraseñas ni perfiles, y la versión actual todavía no tiene modo simulación ni rollback, que es lo siguiente que voy a añadir."
 
 Eso es una respuesta de ingeniero. Y es verdad.
+
+---
+
+## 13. Hallazgos detectados al escribir las pruebas (v2.3.2 — pendientes de v2.4)
+
+Ninguno se ha corregido todavía: cambiar el comportamiento a la vez que se refactoriza impide
+saber después qué rompió qué. Dos están fijados por test en `tests/AD-Migration-Studio.Tests.ps1`,
+así que el arreglo tendrá que actualizar la expectativa a propósito.
+
+### 13.1 Alto — el SAM de grupo se trunca a 256 caracteres, no a 20
+
+`Convert-SafeSamAccountName -Mode 'Group'` conserva el límite de 256 caracteres que tenía el
+script. El límite real de `sAMAccountName` es **20** para usuarios y también para grupos, y
+`New-ADGroup` falla si se excede. El fallo se reporta como `Error` en el informe, pero se
+descubre objeto a objeto, en plena importación.
+
+- Test que lo fija: `no trunca el SAM de grupo a 20 (pendiente v2.4: el limite real de AD es 20)`.
+- Corrección propuesta: límite 20 en ambos modos, aviso en el informe y comprobación de colisión
+  dentro de la OU destino.
+
+### 13.2 Alto — truncar el SAM de usuario a 20 puede asignar membresías a la cuenta equivocada
+
+Dos cuentas cuyos 20 primeros caracteres coinciden producen el mismo SAM. En la importación la
+segunda se detecta como «ya existía» y, como el mapa `SAM origen → SAM destino` apunta al SAM
+resultante, **sus membresías se añaden a la primera cuenta**. Es un fallo silencioso y con
+permisos de por medio.
+
+- Test que lo fija: `documenta la colision de SAM al truncar (pendiente v2.4)`.
+- Corrección propuesta: al truncar, comprobar colisión contra los SAM ya usados en la OU destino
+  y desambiguar (sufijo numérico o alfabético) dejando el aviso en el informe.
+
+### 13.3 Medio — en contactos solo se escapa la coma del RDN
+
+`$nombreSeguroRDN = ($nombreContacto -replace ',', ' -')` no escapa `+ = < > ; " \` ni los
+espacios al principio o al final, que son especiales en un RDN. Los usuarios sí los sanean
+(`Convert-SafeCommonName`). Un contacto con `+` o `=` puede producir un DN distinto del esperado
+o fallar al crearse.
+
+- Corrección propuesta: reutilizar el saneado del CN en los contactos o escapar el RDN con las
+  reglas de RFC 4514.
+
+### 13.4 Medio — el nombre de OU traducido puede no coincidir con el RDN del DN calculado
+
+La OU se crea con `New-ADOrganizationalUnit -Name $nombreOU` (traducido y recortado), pero la
+comprobación de existencia y el informe usan `$nuevaRuta`, calculada por separado a partir del
+DN de origen. Si el saneado cambia el nombre, el DN real no es el que se comprueba ni el que
+queda en el informe.
+
+- Corrección propuesta: derivar `-Name` del RDN de `$nuevaRuta` (una sola fuente de verdad) o
+  usar el DN devuelto por `New-ADOrganizationalUnit`.
+
+### 13.5 Estado de la suite
+
+`tests/AD-Migration-Studio.Tests.ps1` — **65 pruebas, 0 fallos**, sin dominio y sin módulo
+`ActiveDirectory`. Cobertura por función: `Initialize-TextMap`, `Convert-DomainText`,
+`Convert-SafeSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`,
+`Get-ParentContainerPath`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`,
+`Test-InitialPassword`, `Resolve-MembershipTarget` y `Get-ResultSummary`; más integración con
+`examples/synthetic/` y una comprobación de que el archivo se carga sin efectos secundarios.
+
+En integración continua (`.github/workflows/ci.yml`) se ejecutan PSScriptAnalyzer con
+`-Severity Error` y la suite completa en `windows-latest`.
