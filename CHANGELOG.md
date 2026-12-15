@@ -3,6 +3,63 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El proyecto usa [versionado semántico](https://semver.org/lang/es/) `MAJOR.MINOR.PATCH`.
 
+## [2.4.0] - 2026-12-15
+
+Versión de simulación, trazabilidad y rollback, más los cuatro arreglos detectados al
+escribir las pruebas de la v2.3.2.
+
+### Añadido
+
+- **Simulación con `-WhatIf`** (`SupportsShouldProcess` en el script, en `Import-LocalData` y en
+  `Invoke-MigrationRollback`): los siete puntos de escritura pasan por `ShouldProcess`
+  (`New-ADOrganizationalUnit`, `New-ADObject`, `New-ADGroup`, `Set-ADGroup`, `New-ADUser`,
+  `Disable-ADAccount`, `Add-ADGroupMember`). No se solicita la contraseña inicial, no se escribe
+  nada en AD y cada objeto queda con estado `Simulado` en `simulacion_AAAAMMDD_HHMMSS.csv`.
+- **Transcript de sesión**: `Start-Transcript` con marca de tiempo en
+  `sesion_AAAAMMDD_HHMMSS.log`, junto al informe. Si falla el transcript, se avisa y la
+  importación continúa. `Stop-Transcript` se ejecuta siempre en `finally`.
+- **Rollback**: se registra cada objeto creado (DN, tipo y nombre) y, si la importación real se
+  aborta, se eliminan en orden inverso con `Remove-ADObject -Recursive`. El resultado se guarda
+  en `rollback_AAAAMMDD_HHMMSS.csv` (`Rollback` o `Error`); si falla un borrado, se anota y se
+  continúa con el resto.
+- Funciones `Resolve-UniqueSamAccountName` (desambiguación de SAM con sufijos `-2`, `-3`... sin
+  superar 20 caracteres) y `Get-RdnValue` (valor del primer RDN con desescape RFC 4514).
+- Stubs de AD en `tests/ADStubs.ps1` para probar la importación con mocks sin el módulo
+  `ActiveDirectory`.
+
+### Cambiado
+
+- `Import-LocalData` acepta `-CacheDir` y `-WhatIf`. El informe distingue `Simulado` y los
+  ficheros de log/rollback usan la misma marca de tiempo que el informe.
+- `Get-ResultSummary` cuenta también `Simulado`.
+- Los contactos y las OUs pasan por el mismo tipo de saneado que los usuarios
+  (`Convert-SafeCommonName`); el nombre de la OU se deriva del RDN del DN calculado y se usa el
+  DN devuelto por `New-ADOrganizationalUnit -PassThru` cuando existe.
+- `Get-ParentContainerPath` respeta las comas escapadas del primer RDN.
+- Los grupos y usuarios comparten el espacio de `sAMAccountName` durante la importación: si el
+  SAM base ya está en uso, se desambigua y el aviso queda en el informe; el mapa origen→destino
+  apunta al SAM final para que las membresías vayan a la cuenta correcta.
+- **Tests:** 87 pruebas Pester (antes 65), incluidas simulación con `-WhatIf`, importación real
+  con mocks, colisión de SAM, rollback y helpers nuevos.
+
+### Corregido
+
+- **§13.1** El `sAMAccountName` de grupo se trunca a 20 caracteres (antes 256), con aviso en el
+  informe.
+- **§13.2** Dos cuentas cuyos 20 primeros caracteres coinciden ya no comparten SAM ni reciben
+  membresías cruzadas: la segunda recibe `-2` (y así sucesivamente).
+- **§13.3** Los contactos ya no dejan sin escapar `+`, `=`, `<`, `>`, `;`, `"`, `\` ni espacios
+  del RDN.
+- **§13.4** El nombre de la OU creada coincide con el RDN del DN calculado; el informe usa el DN
+  real devuelto por AD.
+
+### Limitaciones conocidas
+
+- El rollback no quita miembros añadidos a grupos que ya existían en destino ni deshace cambios
+  externos a la herramienta.
+- Sin prueba contra un dominio real: la importación se valida con mocks y la lógica pura con
+  Pester.
+
 ## [2.3.2] - 2026-12-14
 
 Versión de mantenimiento: **sin cambios de comportamiento**. Mismos mensajes, mismos CSV,

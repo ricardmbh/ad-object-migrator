@@ -9,9 +9,14 @@
 BeforeAll {
     $script:SourcePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\AD-Migration-Studio.ps1'
     . $script:SourcePath
+    . (Join-Path $PSScriptRoot 'ADStubs.ps1')
 
     $script:ExamplesDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples\synthetic'
     $script:Mapa        = Initialize-TextMap -OldFQDN 'origen.local' -NewFQDN 'destino.local' -WarningAction SilentlyContinue
+
+    # Dominio destino simulado para las pruebas de Import-LocalData
+    $script:TargetDomainDN = 'DC=destino,DC=local'
+    $script:TargetSuffix   = 'destino.local'
 }
 
 Describe 'Initialize-TextMap' {
@@ -113,14 +118,18 @@ Describe 'Convert-SafeSamAccountName' {
             (Convert-SafeSamAccountName -Sam 'jperez' -Mode 'User' -Map $script:mapa).Truncated | Should -BeFalse
         }
 
-        It 'documenta la colision de SAM al truncar (pendiente v2.4)' {
-            # Dos cuentas cuyos 20 primeros caracteres coinciden acaban con el mismo SAM.
-            # El bucle de importacion interpreta la segunda como "ya existia" y apunta sus
-            # membresias a la primera cuenta. Se fija aqui para no perderlo de vista.
+        It 'deja la colision al resolver con Resolve-UniqueSamAccountName' {
+            # Dos cuentas cuyos 20 primeros caracteres coinciden producen el mismo SAM base.
+            # Import-LocalData lo desambigua con Resolve-UniqueSamAccountName antes de crear.
             $a = Convert-SafeSamAccountName -Sam 'nombredeusuariomuylargoA' -Mode 'User' -Map $script:mapa
             $b = Convert-SafeSamAccountName -Sam 'nombredeusuariomuylargoB' -Mode 'User' -Map $script:mapa
             $a.Truncated | Should -BeTrue
             $a.Sam | Should -Be $b.Sam
+            $usados = @{ $a.Sam.ToLower() = $true }
+            $r = Resolve-UniqueSamAccountName -Sam $b.Sam -Used $usados
+            $r.Renamed | Should -BeTrue
+            $r.Sam | Should -Be 'nombredeusuariomuy-2'
+            $r.Sam.Length | Should -Be 20
         }
     }
 
@@ -130,17 +139,19 @@ Describe 'Convert-SafeSamAccountName' {
         }
 
         It 'deriva el SAM del nombre si viene vacio' {
-            (Convert-SafeSamAccountName -Sam '' -Name 'Equipo de Soporte/Turno' -Mode 'Group' -Map $script:mapa).Sam | Should -Be 'Equipo de SoporteTurno'
+            (Convert-SafeSamAccountName -Sam '' -Name 'Equipo de Soporte/Turno' -Mode 'Group' -Map $script:mapa).Sam | Should -Be 'Equipo de SoporteTur'
         }
 
         It 'ignora el valor heredado de ADPropertyValueCollection' {
             (Convert-SafeSamAccountName -Sam 'System.Collections.ArrayList+ADPropertyValueCollection' -Name 'DL-Avisos' -Mode 'Group' -Map $script:mapa).Sam | Should -Be 'DL-Avisos'
         }
 
-        It 'no trunca el SAM de grupo a 20 (pendiente v2.4: el limite real de AD es 20)' {
+        It 'trunca el SAM de grupo a 20 caracteres y lo informa' {
             $r = Convert-SafeSamAccountName -Sam 'gg-soporte-corporativo-largo' -Name 'x' -Mode 'Group' -Map $script:mapa
-            $r.Sam.Length | Should -BeGreaterThan 20
-            $r.Truncated | Should -BeFalse
+            $r.Sam.Length | Should -Be 20
+            $r.Sam | Should -Be 'gg-soporte-corporati'
+            $r.Truncated | Should -BeTrue
+            $r.OriginalLength | Should -Be 28
         }
     }
 }
@@ -148,6 +159,10 @@ Describe 'Convert-SafeSamAccountName' {
 Describe 'Convert-SafeCommonName' {
     It 'sustituye la coma por espacio' {
         Convert-SafeCommonName -DisplayName 'Perez, Juan' -Fallback 'jperez' | Should -Be 'Perez Juan'
+    }
+
+    It 'sanea los caracteres especiales de un RDN de contacto' {
+        Convert-SafeCommonName -DisplayName 'Proveedor+Ejemplo, S.A. <Test>' -Fallback 'x' | Should -Be 'Proveedor Ejemplo S.A. Test'
     }
 
     It 'colapsa espacios repetidos y recorta extremos' {
@@ -196,6 +211,11 @@ Describe 'Get-ParentContainerPath' {
 
     It 'deja el DN del dominio cuando la OU cuelga de la raiz' {
         Get-ParentContainerPath -Path 'OU=Empresa,DC=destino,DC=local' | Should -Be 'DC=destino,DC=local'
+    }
+
+    It 'respeta las comas escapadas dentro del primer RDN' {
+        Get-ParentContainerPath -Path 'OU=Perez\, Juan,OU=Empresa,DC=destino,DC=local' |
+            Should -Be 'OU=Empresa,DC=destino,DC=local'
     }
 }
 
@@ -364,6 +384,19 @@ Describe 'Get-ResultSummary' {
         $r.OK | Should -Be 2
         $r.Omitido | Should -Be 1
         $r.Error | Should -Be 1
+        $r.Simulado | Should -Be 0
+    }
+
+    It 'cuenta los objetos simulados de -WhatIf' {
+        $resultados = @(
+            [pscustomobject]@{ Status = 'Simulado' },
+            [pscustomobject]@{ Status = 'Simulado' },
+            [pscustomobject]@{ Status = 'Omitido' }
+        )
+        $r = Get-ResultSummary -Results $resultados
+        $r.Simulado | Should -Be 2
+        $r.Omitido | Should -Be 1
+        $r.OK | Should -Be 0
     }
 
     It 'devuelve ceros con una lista vacia' {
@@ -470,11 +503,329 @@ Describe 'El script se puede cargar sin dominio' {
 
     It 'declara la version en una unica variable con formato semantico' {
         $script:StudioVersion | Should -Match '^\d+\.\d+\.\d+$'
-        $script:StudioVersion | Should -Be '2.3.2'
+        $script:StudioVersion | Should -Be '2.4.0'
     }
 
     It 'no repite la version escrita a mano en la cabecera' {
         (Get-Content -Path $script:SourcePath -Raw) | Should -Not -Match 'STUDIO v\d+\.\d+\.\d+'
         (Get-Content -Path $script:SourcePath -Raw) | Should -Match 'StudioVersion'
+    }
+}
+
+Describe 'Resolve-UniqueSamAccountName' {
+    It 'devuelve el SAM base si esta libre' {
+        $r = Resolve-UniqueSamAccountName -Sam 'usuario.uno' -Used @{}
+        $r.Sam | Should -Be 'usuario.uno'
+        $r.Renamed | Should -BeFalse
+    }
+
+    It 'anade sufijo -2 si el base esta ocupado y respeta 20 caracteres' {
+        $usados = @{ 'nombredeusuariomuyla' = $true }
+        $r = Resolve-UniqueSamAccountName -Sam 'nombredeusuariomuyla' -Used $usados
+        $r.Renamed | Should -BeTrue
+        $r.Sam | Should -Be 'nombredeusuariomuy-2'
+        $r.Sam.Length | Should -Be 20
+    }
+
+    It 'anade -3 si -2 tambien esta ocupado' {
+        $usados = @{ 'nombredeusuariomuyla' = $true; 'nombredeusuariomuy-2' = $true }
+        $r = Resolve-UniqueSamAccountName -Sam 'nombredeusuariomuyla' -Used $usados
+        $r.Renamed | Should -BeTrue
+        $r.Sam | Should -Be 'nombredeusuariomuy-3'
+    }
+
+    It 'compara sin distinguir mayusculas y no falla con SAM cortos' {
+        $r = Resolve-UniqueSamAccountName -Sam 'JPerez' -Used @{ 'jperez' = $true }
+        $r.Renamed | Should -BeTrue
+        $r.Sam | Should -Be 'JPerez-2'
+    }
+
+    It 'respeta MaxLength al anadir el sufijo' {
+        $usados = @{ 'abcdefghij' = $true }
+        $r = Resolve-UniqueSamAccountName -Sam 'abcdefghij' -MaxLength 10 -Used $usados
+        $r.Sam | Should -Be 'abcdefgh-2'
+        $r.Sam.Length | Should -Be 10
+    }
+
+    It 'trunca el base si supera MaxLength' {
+        $r = Resolve-UniqueSamAccountName -Sam '12345678901234567890extra' -Used @{} -MaxLength 20
+        $r.Sam | Should -Be '12345678901234567890'
+        $r.Renamed | Should -BeFalse
+    }
+}
+
+Describe 'Get-RdnValue' {
+    It 'devuelve el valor simple del primer RDN' {
+        Get-RdnValue -Path 'OU=Soporte,DC=destino,DC=local' | Should -Be 'Soporte'
+    }
+
+    It 'desescapa comas y otros caracteres especiales' {
+        Get-RdnValue -Path 'OU=Perez\, Juan,OU=Empresa,DC=destino' | Should -Be 'Perez, Juan'
+        Get-RdnValue -Path 'OU=A\+B\=C\\D,DC=destino' | Should -Be 'A+B=C\D'
+        Get-RdnValue -Path 'OU=\ Soporte\ ,DC=destino' | Should -Be ' Soporte '
+    }
+
+    It 'desescapa bytes hexadecimales UTF-8' {
+        Get-RdnValue -Path 'OU=Pe\C3\B1a,DC=destino' | Should -Be ("Pe" + [char]0x00F1 + "a")
+    }
+
+    It 'se detiene en el + de un RDN multivaluado' {
+        Get-RdnValue -Path 'OU=Soporte+CN=Extra,DC=destino' | Should -Be 'Soporte'
+    }
+
+    It 'devuelve nulo si la ruta no tiene RDN' {
+        Get-RdnValue -Path 'sin igual' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Invoke-MigrationRollback' {
+    BeforeEach {
+        $script:Borrados = New-Object System.Collections.ArrayList
+        Mock Remove-ADObject { param($Identity) [void]$script:Borrados.Add($Identity) }
+    }
+
+    It 'elimina en orden inverso al de creacion' {
+        $creados = @(
+            [pscustomobject]@{ DistinguishedName = 'OU=A,DC=destino'; Type = 'OU' },
+            [pscustomobject]@{ DistinguishedName = 'CN=Uno,OU=A,DC=destino'; Type = 'Usuario' },
+            [pscustomobject]@{ DistinguishedName = 'CN=Dos,OU=A,DC=destino'; Type = 'Usuario' }
+        )
+        $r = @(Invoke-MigrationRollback -Created $creados)
+        $r.Count | Should -Be 3
+        @($r | Where-Object { $_.Status -ne 'Rollback' }).Count | Should -Be 0
+        $script:Borrados.Count | Should -Be 3
+        $script:Borrados[0] | Should -Be 'CN=Dos,OU=A,DC=destino'
+        $script:Borrados[1] | Should -Be 'CN=Uno,OU=A,DC=destino'
+        $script:Borrados[2] | Should -Be 'OU=A,DC=destino'
+        Should -Invoke Remove-ADObject -Times 3 -Exactly
+    }
+
+    It 'continua con el resto si uno falla y lo marca como Error' {
+        Mock Remove-ADObject { param($Identity) if ($Identity -like 'CN=Uno*') { throw 'no se pudo borrar' } }
+        $creados = @(
+            [pscustomobject]@{ DistinguishedName = 'OU=A,DC=destino'; Type = 'OU' },
+            [pscustomobject]@{ DistinguishedName = 'CN=Uno,OU=A,DC=destino'; Type = 'Usuario' }
+        )
+        $r = @(Invoke-MigrationRollback -Created $creados)
+        ($r | Where-Object { $_.Object -like 'CN=Uno*' }).Status | Should -Be 'Error'
+        ($r | Where-Object { $_.Object -like 'OU=A*' }).Status | Should -Be 'Rollback'
+        Should -Invoke Remove-ADObject -Times 2 -Exactly
+    }
+
+    It 'con -WhatIf no borra nada y lo marca como Simulado' {
+        $creados = @([pscustomobject]@{ DistinguishedName = 'OU=A,DC=destino'; Type = 'OU' })
+        $r = @(Invoke-MigrationRollback -Created $creados -WhatIf)
+        $r[0].Status | Should -Be 'Simulado'
+        Should -Invoke Remove-ADObject -Times 0 -Exactly
+    }
+}
+
+Describe 'Import-LocalData (simulacion, transcript y rollback)' {
+    BeforeAll {
+        function script:New-CachePrueba {
+            param([string]$Nombre, [hashtable]$Contenido)
+            $dir = Join-Path $TestDrive $Nombre
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            foreach ($archivo in $Contenido.Keys) {
+                Set-Content -Path (Join-Path $dir $archivo) -Value $Contenido[$archivo] -Encoding UTF8
+            }
+            [PSCustomObject]@{ OldDomainFQDN = 'origen.local'; OldDomainDN = 'DC=origen,DC=local' } |
+                Export-Clixml -Path (Join-Path $dir 'metadata.xml')
+            return $dir
+        }
+
+        $script:CacheEjemplos = Join-Path $TestDrive 'cache-ejemplos'
+        New-Item -ItemType Directory -Path $script:CacheEjemplos -Force | Out-Null
+        foreach ($archivo in '1_OUs.csv','2_Contactos.csv','3_Grupos.csv','4_Usuarios.csv','5_Membresias.csv','metadata.xml') {
+            Copy-Item -Path (Join-Path $script:ExamplesDir $archivo) -Destination (Join-Path $script:CacheEjemplos $archivo)
+        }
+        $script:PassSegura = ConvertTo-SecureString 'Destino2026#Red' -AsPlainText -Force
+    }
+
+    BeforeEach {
+        $script:AdCalls = @{
+            NewOU      = New-Object System.Collections.ArrayList
+            NewContact = New-Object System.Collections.ArrayList
+            NewGroup   = New-Object System.Collections.ArrayList
+            SetGroup   = New-Object System.Collections.ArrayList
+            NewUser    = New-Object System.Collections.ArrayList
+            Disable    = New-Object System.Collections.ArrayList
+            AddMember  = New-Object System.Collections.ArrayList
+            Removed    = New-Object System.Collections.ArrayList
+        }
+        Mock Start-Transcript { }
+        Mock Stop-Transcript { }
+        Mock Read-Host { $script:PassSegura }
+        Mock Get-ADDefaultDomainPasswordPolicy { [pscustomobject]@{ MinPasswordLength = 12; ComplexityEnabled = $true } }
+        Mock Get-ADFineGrainedPasswordPolicy { @() }
+        Mock Get-ADOrganizationalUnit { $null }
+        Mock Get-ADObject { $null }
+        Mock Get-ADGroup { $null }
+        Mock Get-ADUser { $null }
+        Mock New-ADOrganizationalUnit {
+            param($Name, $Path)
+            [void]$script:AdCalls.NewOU.Add("$Name|$Path")
+            [pscustomobject]@{ DistinguishedName = "OU=$Name,$Path" }
+        }
+        Mock New-ADObject {
+            param($Name, $Path)
+            [void]$script:AdCalls.NewContact.Add("$Name|$Path")
+            [pscustomobject]@{ DistinguishedName = "CN=$Name,$Path" }
+        }
+        Mock New-ADGroup {
+            param($Name, $SamAccountName, $Path)
+            [void]$script:AdCalls.NewGroup.Add($SamAccountName)
+            [pscustomobject]@{ DistinguishedName = "CN=$Name,$Path"; SamAccountName = $SamAccountName }
+        }
+        Mock Set-ADGroup {
+            param($Identity, $Add)
+            [void]$script:AdCalls.SetGroup.Add("$Identity|$($Add.mail)")
+        }
+        Mock New-ADUser {
+            param($Name, $SamAccountName, $Path)
+            [void]$script:AdCalls.NewUser.Add($SamAccountName)
+            [pscustomobject]@{ DistinguishedName = "CN=$Name,$Path"; SamAccountName = $SamAccountName }
+        }
+        Mock Disable-ADAccount { param($Identity) [void]$script:AdCalls.Disable.Add($Identity) }
+        Mock Add-ADGroupMember { param($Identity, $Members) [void]$script:AdCalls.AddMember.Add("$Identity|$Members") }
+        Mock Remove-ADObject { param($Identity) [void]$script:AdCalls.Removed.Add($Identity) }
+    }
+
+    It 'con -WhatIf no escribe nada, no pide contrasena y genera informe de simulacion' {
+        Import-LocalData -CacheDir $script:CacheEjemplos -WhatIf
+
+        $script:AdCalls.NewOU.Count | Should -Be 0
+        $script:AdCalls.NewContact.Count | Should -Be 0
+        $script:AdCalls.NewGroup.Count | Should -Be 0
+        $script:AdCalls.SetGroup.Count | Should -Be 0
+        $script:AdCalls.NewUser.Count | Should -Be 0
+        $script:AdCalls.Disable.Count | Should -Be 0
+        $script:AdCalls.AddMember.Count | Should -Be 0
+        Should -Invoke New-ADUser -Times 0 -Exactly
+        Should -Invoke New-ADOrganizationalUnit -Times 0 -Exactly
+        Should -Invoke New-ADObject -Times 0 -Exactly
+        Should -Invoke New-ADGroup -Times 0 -Exactly
+        Should -Invoke Set-ADGroup -Times 0 -Exactly
+        Should -Invoke Disable-ADAccount -Times 0 -Exactly
+        Should -Invoke Add-ADGroupMember -Times 0 -Exactly
+        Should -Invoke Read-Host -Times 0 -Exactly
+        Should -Invoke Start-Transcript -Times 1 -Exactly
+        Should -Invoke Stop-Transcript -Times 1 -Exactly
+
+        $informes = @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'simulacion_*.csv')
+        $informes.Count | Should -Be 1
+        $filas = Import-Csv -Path $informes[0].FullName -Encoding UTF8
+        $filas.Count | Should -Be 17
+        @($filas | Where-Object { $_.Status -ne 'Simulado' }).Count | Should -Be 0
+        @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'resultado_*.csv').Count | Should -Be 0
+    }
+
+    It 'crea los objetos, aplica propiedades y escribe informe y transcript' {
+        Import-LocalData -CacheDir $script:CacheEjemplos
+
+        $script:AdCalls.NewOU.Count | Should -Be 5
+        $script:AdCalls.NewContact.Count | Should -Be 2
+        $script:AdCalls.NewGroup.Count | Should -Be 3
+        $script:AdCalls.SetGroup.Count | Should -Be 1
+        $script:AdCalls.NewUser.Count | Should -Be 3
+        $script:AdCalls.Disable.Count | Should -Be 1
+        $script:AdCalls.AddMember.Count | Should -Be 4
+        Should -Invoke Start-Transcript -Times 1 -Exactly -ParameterFilter { $Path -match 'sesion_\d{8}_\d{6}\.log$' }
+        Should -Invoke Stop-Transcript -Times 1 -Exactly
+        $script:AdCalls.SetGroup[0] | Should -Match 'todos@destino\.example$'
+
+        $informes = @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'resultado_*.csv')
+        $informes.Count | Should -BeGreaterOrEqual 1
+        $ultimo = $informes | Sort-Object LastWriteTime | Select-Object -Last 1
+        $filas = Import-Csv -Path $ultimo.FullName -Encoding UTF8
+        $filas.Count | Should -Be 17
+        @($filas | Where-Object { $_.Status -ne 'OK' }).Count | Should -Be 0
+    }
+
+    It 'revierte en orden inverso y deja informe de rollback si la importacion se aborta' {
+        Mock Import-Csv -ParameterFilter { $Path -like '*5_Membresias.csv' } { throw 'fallo simulado leyendo membresias' }
+
+        Import-LocalData -CacheDir $script:CacheEjemplos
+
+        $script:AdCalls.NewOU.Count | Should -Be 5
+        $script:AdCalls.NewContact.Count | Should -Be 2
+        $script:AdCalls.NewGroup.Count | Should -Be 3
+        $script:AdCalls.NewUser.Count | Should -Be 3
+        $script:AdCalls.Removed.Count | Should -Be 13
+        $script:AdCalls.Removed[0] | Should -BeLike 'CN=Usuario Tres*'
+        $script:AdCalls.Removed[12] | Should -Be 'OU=Empresa,DC=destino,DC=local'
+        Should -Invoke Stop-Transcript -Times 1 -Exactly
+
+        $rollbacks = @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'rollback_*.csv')
+        $rollbacks.Count | Should -BeGreaterOrEqual 1
+        $ultimo = $rollbacks | Sort-Object LastWriteTime | Select-Object -Last 1
+        $filas = Import-Csv -Path $ultimo.FullName -Encoding UTF8
+        $filas.Count | Should -Be 13
+        @($filas | Where-Object { $_.Status -ne 'Rollback' }).Count | Should -Be 0
+    }
+
+    It 'desambigua dos SAM truncados en colision y asigna cada membresia a su cuenta' {
+        $dir = New-CachePrueba -Nombre 'cache-colision' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = '"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"'
+            '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"GG-Soporte","gg-soporte","Global","Security","Equipo","","OU=Empresa,DC=destino,DC=local"
+'@
+            '4_Usuarios.csv' = @'
+"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"
+"Usuario A","Usuario A","Usuario","A","nombredeusuariomuylargoA","","","","","","True","OU=Empresa,DC=destino,DC=local"
+"Usuario B","Usuario B","Usuario","B","nombredeusuariomuylargoB","","","","","","True","OU=Empresa,DC=destino,DC=local"
+'@
+            '5_Membresias.csv' = @'
+"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"
+"gg-soporte","nombredeusuariomuylargoA","user","CN=Usuario A,OU=Empresa,DC=destino,DC=local"
+"gg-soporte","nombredeusuariomuylargoB","user","CN=Usuario B,OU=Empresa,DC=destino,DC=local"
+'@
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewUser.Count | Should -Be 2
+        $script:AdCalls.NewUser[0] | Should -Be 'nombredeusuariomuyla'
+        $script:AdCalls.NewUser[1] | Should -Be 'nombredeusuariomuy-2'
+        $script:AdCalls.AddMember.Count | Should -Be 2
+        $script:AdCalls.AddMember | Should -Contain 'gg-soporte|nombredeusuariomuyla'
+        $script:AdCalls.AddMember | Should -Contain 'gg-soporte|nombredeusuariomuy-2'
+
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = Import-Csv -Path $informe.FullName -Encoding UTF8
+        $usuarioB = $filas | Where-Object { $_.Type -eq 'Usuario' -and $_.Object -eq 'nombredeusuariomuy-2' }
+        $usuarioB.Status | Should -Be 'OK'
+        $usuarioB.Message | Should -Match 'colision'
+        $usuarioB.Message | Should -Match 'renombrado'
+    }
+
+    It 'deriva el nombre de la OU del RDN y sanea los contactos con caracteres especiales' {
+        $dir = New-CachePrueba -Nombre 'cache-especiales' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Nombre CSV distinto","OU=Perez\, Juan,DC=destino,DC=local"
+"Hijo","OU=Hijo,OU=Perez\, Juan,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = @'
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Proveedor+Ejemplo, S.A.","Proveedor+Ejemplo, S.A.","","","","","OU=Perez\, Juan,DC=destino,DC=local"
+'@
+            '3_Grupos.csv' = '"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"'
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewOU.Count | Should -Be 2
+        $script:AdCalls.NewOU | Should -Contain 'Perez, Juan|DC=destino,DC=local'
+        $script:AdCalls.NewOU | Should -Contain 'Hijo|OU=Perez\, Juan,DC=destino,DC=local'
+        $script:AdCalls.NewContact.Count | Should -Be 1
+        $script:AdCalls.NewContact[0] | Should -Be 'Proveedor Ejemplo S.A.|OU=Perez\, Juan,DC=destino,DC=local'
     }
 }

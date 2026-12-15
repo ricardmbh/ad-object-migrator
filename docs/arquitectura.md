@@ -1,6 +1,6 @@
 # Arquitectura — AD Migration Studio
 
-> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión publicada (v2.3.2) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). Las secciones marcadas como propuesta (modo simulación, rollback, contraseña por usuario, configuración externa) **no están implementadas** todavía.
+> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión publicada (v2.4.0) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). La simulación (`-WhatIf`), el transcript y el rollback ya están implementados; siguen siendo propuesta la contraseña por usuario, la configuración externa (`config.psd1`), `manager` y la GUI.
 
 ## 1. Alcance
 
@@ -112,16 +112,16 @@ Un usuario puede tener como `manager` a alguien que todavía no existe, y un gru
 - ADMT (Active Directory Migration Tool) — para comparar alcance y limitaciones.
 - USMT (User State Migration Tool) — enfoque alternativo para la migración de perfiles.
 
-## 10. Estructura del código (v2.3.2)
+## 10. Estructura del código (v2.4.0)
 
 El proyecto mantiene la restricción de producto **un único `.ps1`**, sin módulos externos ni
 compilación. Para poderlo probar sin dominio, el archivo se organiza en tres capas:
 
 | Capa | Contenido | Depende de AD |
 |---|---|---|
-| **Entrada** | Bloque final con la guarda `$MyInvocation.InvocationName -ne '.'`, `Test-MigrationPrerequisites`, `Initialize-MigrationEnvironment` y el menú | Sí |
-| **E/S de directorio** | `Get-SourceConnection`, `Export-RemoteData`, `Import-LocalData` (crean objetos y escriben informes) | Sí |
-| **Lógica pura** | `Initialize-TextMap`, `Convert-DomainText`, `Convert-SafeSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`, `Get-ParentContainerPath`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`, `Get-ResultSummary` | **No** |
+| **Entrada** | Bloque final con la guarda `$MyInvocation.InvocationName -ne '.'`, `Test-MigrationPrerequisites`, `Initialize-MigrationEnvironment` y el menú; `[CmdletBinding(SupportsShouldProcess)]` y `-WhatIf` | Sí |
+| **E/S de directorio** | `Get-SourceConnection`, `Export-RemoteData`, `Import-LocalData` (crean objetos, escriben informes, transcript y rollback), `Invoke-MigrationRollback` | Sí (probadas con mocks en Pester) |
+| **Lógica pura** | `Initialize-TextMap`, `Convert-DomainText`, `Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`, `Get-ResultSummary` | **No** |
 
 Reglas que hacen posible la capa pura:
 
@@ -129,7 +129,11 @@ Reglas que hacen posible la capa pura:
   (`-Map`), con el mapa del script como valor predeterminado.
 - Los requisitos (`#Requires`) se comprueban en tiempo de ejecución, no al cargar el archivo.
 - `Get-ADDomain` se ejecuta solo en `Initialize-MigrationEnvironment`, nunca al importar el archivo.
+- La importación pasa por `ShouldProcess` en los siete puntos de escritura y registra cada DN
+  creado para poder revertirlo; los archivos locales (informe, transcript, rollback, caché) se
+  escriben con `-WhatIf:$false` para que la simulación no los suprima.
 
 Con eso, `tests/AD-Migration-Studio.Tests.ps1` carga el script con dot-sourcing y prueba la capa
-pura **sin dominio y sin el módulo `ActiveDirectory`**. La integración continua ejecuta esa suite
-y PSScriptAnalyzer en `windows-latest`.
+pura y la importación con mocks de AD (`tests/ADStubs.ps1`) **sin dominio y sin el módulo
+`ActiveDirectory`**: 87 pruebas. La integración continua ejecuta esa suite y PSScriptAnalyzer en
+`windows-latest`.

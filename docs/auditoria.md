@@ -1,15 +1,15 @@
-﻿# Auditoría técnica — AD Migration Studio v2.3
+﻿# Auditoría técnica — AD Migration Studio
 
 > Revisión estática de `src/AD-Migration-Studio.ps1` (574 líneas en el momento de la revisión) y, en su momento, del ejecutable `src/AD-Migration-Studio-latest.exe` (49.152 bytes).
-> Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.3.2 el script tiene 910 líneas (663 en la v2.3.1) tras el refactor descrito en §13.
+> Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.4 el script tiene 1193 líneas (910 en la v2.3.2, 663 en la v2.3.1) tras el refactor y las funciones añadidas.
 > El `.exe` **ya no está en el repositorio**: se retiró a una carpeta local y `*.exe` está en `.gitignore`.
-> **No se ejecutó contra Active Directory**: no había dominio disponible. Los hallazgos de lógica están verificados por lectura; los de comportamiento deben confirmarse en un laboratorio.
+> **No se ejecutó contra Active Directory**: no había dominio disponible. Los hallazgos de lógica están verificados por lectura y pruebas con mocks; los de comportamiento deben confirmarse en un laboratorio.
 
 ---
 
-## Estado de corrección — v2.3
+## Estado de corrección — v2.4
 
-Parches aplicados (0 errores de parseo tras cada cambio):
+Parches aplicados (0 errores de parseo y 0 errores de PSScriptAnalyzer tras cada cambio):
 
 | Hallazgo | Estado |
 |---|---|
@@ -17,6 +17,7 @@ Parches aplicados (0 errores de parseo tras cada cambio):
 | §2 Política de contraseñas del dominio desactivada | **Corregido**: ambas llamadas a `Set-ADDefaultDomainPasswordPolicy` eliminadas |
 | §3 Contraseña inicial en claro | **Corregido**: `Read-Host -AsSecureString` |
 | §3 Requisitos de contraseña no visibles / validación rígida | **Corregido (v2.2)**: se leen la política del dominio y las PSO, se muestran los requisitos antes de pedirla y se valida con esa política |
+| §4 Sin informe ni log | **Corregido (v2.1/v2.4)**: informe CSV por objeto y transcript de sesión con `Start-Transcript` |
 | §5 Errores silenciados | **Corregido**: `Add-Result` registra cada objeto; informe CSV `resultado_*.csv` al final |
 | §5 Membresías de equipos contadas como error | **Corregido (v2.2)**: cuentas de equipo y objetos no creados → `Omitido` con motivo |
 | §6.1 SAM saneado vs membresías con SAM original | **Corregido**: mapa `SAM origen → SAM destino` |
@@ -25,13 +26,17 @@ Parches aplicados (0 errores de parseo tras cada cambio):
 | Referencias al dominio anterior en nombres, SAM y correos | **Corregido (v2.3)**: mapa de etiquetas FQDN con límite de palabra, conservación de mayúsculas e idempotencia |
 | §8 M1 `Get-ADDomain` se ejecuta al cargar el script | **Corregido (v2.3.2)**: se mueve a `Initialize-MigrationEnvironment`; el archivo se puede cargar fuera de un dominio |
 | §9 Versión escrita a mano en el banner | **Corregido (v2.3.2)**: `$script:StudioVersion`, con test que impide duplicarla |
-| §9 Lógica no testeable | **Mitigado (v2.3.2)**: funciones puras con parámetros y 65 pruebas Pester; la interfaz sigue usando `Write-Host` |
+| §9 Lógica no testeable | **Mitigado (v2.3.2/v2.4)**: funciones puras con parámetros y 87 pruebas Pester sobre lógica pura e importación con mocks; la interfaz sigue usando `Write-Host` |
 | §11 P3 Tests Pester + PSScriptAnalyzer en CI | **Hecho (v2.3.2)**: `tests/` y `.github/workflows/ci.yml` |
 | §7 Cuentas de servicio y privilegiadas | **Pendiente** (P1) |
-| §8–§9 Medio y bajo | **Pendiente** (P2) |
-| §13 Hallazgos nuevos de la v2.3.2 | **Detectados y documentados**; pendientes de v2.4 |
+| §8–§9 Medio y bajo | **Parcial**: `-WhatIf`/`SupportsShouldProcess` y transcript hechos en v2.4; resto pendiente (P2) |
+| §13.1 SAM de grupo truncado a 256 | **Corregido (v2.4)**: límite 20 con aviso en el informe |
+| §13.2 Colisión de SAM truncado | **Corregido (v2.4)**: `Resolve-UniqueSamAccountName` con sufijos `-2`, `-3`... y espacio de SAM compartido |
+| §13.3 Contactos con RDN sin sanear | **Corregido (v2.4)**: `Convert-SafeCommonName` en contactos |
+| §13.4 Nombre de OU frente al RDN | **Corregido (v2.4)**: nombre desde `Get-RdnValue`, DN real de `-PassThru` |
+| §4–§5 Simulación, transcript y rollback | **Implementado (v2.4)**: `-WhatIf`, `sesion_*.log`, `rollback_*.csv` con los límites documentados en el README |
 
-Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas con una contraseña compartida (mitigado por el cambio obligatorio), siguen sin existir `-WhatIf`, rollback ni log de sesión, y los cuatro hallazgos de §13 siguen abiertos.
+Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas con una contraseña compartida (mitigado por el cambio obligatorio), no hay prueba contra un dominio real y el rollback no revierte membresías añadidas a grupos preexistentes ni cambios externos.
 
 ---
 
@@ -138,7 +143,7 @@ La documentación se escribió antes de ver el código. Esto es lo que **realmen
 | Migra `manager` y relaciones jerárquicas | **No** migra `manager` |
 | v0.1 | El banner dice **v2.0** |
 
-**Conclusión:** el README ya está reescrito para reflejar el comportamiento real. Tras los parches v2.1 el informe CSV ya existe; lo que sigue faltando (simulación, rollback, log de sesión) pasa a hoja de ruta, no a "características".
+**Conclusión:** el README ya está reescrito para reflejar el comportamiento real. El informe CSV existe desde la v2.1; la simulación (`-WhatIf`), el transcript de sesión y el rollback se implementaron en la v2.4 (ver §13 y el `CHANGELOG`).
 
 ---
 
@@ -248,75 +253,86 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 | **P1** | Diccionario de mapeo SAM/DN para membresías | 2 h |
 | **P1** | `-WhatIf` con `SupportsShouldProcess` | 2 h |
 | **P2** | Rollback con registro de DN creados | 3 h |
-| **P2** | Separar lógica de UI (funciones con parámetros, sin `Read-Host` dentro) | 4 h |
-| **P3** | Tests Pester + PSScriptAnalyzer en CI | **hecho en v2.3.2** |
+| **P2** | Separar lógica de UI (funciones con parámetros, sin `Read-Host` dentro) | **parcial en v2.3.2/v2.4** |
+| **P3** | Tests Pester + PSScriptAnalyzer en CI | **hecho en v2.3.2** (87 pruebas en v2.4) |
 | **P3** | GUI WPF | 2–3 días |
+
+Los puntos **P0** y **P1** de la tabla están cubiertos (v2.1–v2.4): el informe CSV y el
+`Start-Transcript` existen, los mapas SAM/DN resuelven las membresías, y `-WhatIf` con
+`SupportsShouldProcess` más el rollback se añadieron en la v2.4. La separación de UI y la GUI
+siguen en la hoja de ruta.
 
 ---
 
 ## 12. Lo que hay que decir en una entrevista
 
-> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir. Separé la lógica que no depende del directorio y la cubrí con 65 pruebas automáticas que corren en integración continua, sin necesidad de un dominio. Sé dónde están sus límites: no migra contraseñas ni perfiles, y la versión actual todavía no tiene modo simulación ni rollback, que es lo siguiente que voy a añadir."
+> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir, y añadí simulación con `-WhatIf`, log de sesión y rollback de los objetos creados si la importación se aborta. Separé la lógica que no depende del directorio y la cubrí con 87 pruebas automáticas que corren en integración continua, sin necesidad de un dominio, usando mocks para la importación. Sé dónde están sus límites: no migra contraseñas ni perfiles, el rollback no deshace cambios en grupos preexistentes y la suite no sustituye una prueba contra un dominio real."
 
 Eso es una respuesta de ingeniero. Y es verdad.
 
 ---
 
-## 13. Hallazgos detectados al escribir las pruebas (v2.3.2 — pendientes de v2.4)
+## 13. Hallazgos detectados al escribir las pruebas (v2.3.2 — corregidos en v2.4)
 
-Ninguno se ha corregido todavía: cambiar el comportamiento a la vez que se refactoriza impide
-saber después qué rompió qué. Dos están fijados por test en `tests/AD-Migration-Studio.Tests.ps1`,
-así que el arreglo tendrá que actualizar la expectativa a propósito.
+Los cuatro se documentaron sin corregir en la v2.3.2 para no mezclar el refactor con cambios de
+comportamiento. La v2.4 los corrige y actualiza las pruebas que fijaban los dos primeros.
 
 ### 13.1 Alto — el SAM de grupo se trunca a 256 caracteres, no a 20
 
-`Convert-SafeSamAccountName -Mode 'Group'` conserva el límite de 256 caracteres que tenía el
+`Convert-SafeSamAccountName -Mode 'Group'` conservaba el límite de 256 caracteres que tenía el
 script. El límite real de `sAMAccountName` es **20** para usuarios y también para grupos, y
-`New-ADGroup` falla si se excede. El fallo se reporta como `Error` en el informe, pero se
-descubre objeto a objeto, en plena importación.
+`New-ADGroup` falla si se excede.
 
-- Test que lo fija: `no trunca el SAM de grupo a 20 (pendiente v2.4: el limite real de AD es 20)`.
-- Corrección propuesta: límite 20 en ambos modos, aviso en el informe y comprobación de colisión
-  dentro de la OU destino.
+- **Corregido en v2.4**: límite 20 en ambos modos, aviso en el informe cuando hay truncado.
+- Tests: `trunca el SAM de grupo a 20 caracteres y lo informa` y
+  `deriva el SAM del nombre si viene vacio` (actualizadas a la nueva expectativa).
 
 ### 13.2 Alto — truncar el SAM de usuario a 20 puede asignar membresías a la cuenta equivocada
 
 Dos cuentas cuyos 20 primeros caracteres coinciden producen el mismo SAM. En la importación la
-segunda se detecta como «ya existía» y, como el mapa `SAM origen → SAM destino` apunta al SAM
-resultante, **sus membresías se añaden a la primera cuenta**. Es un fallo silencioso y con
-permisos de por medio.
+segunda se detectaba como «ya existía» y, como el mapa `SAM origen → SAM destino` apuntaba al
+SAM resultante, **sus membresías se añadían a la primera cuenta**.
 
-- Test que lo fija: `documenta la colision de SAM al truncar (pendiente v2.4)`.
-- Corrección propuesta: al truncar, comprobar colisión contra los SAM ya usados en la OU destino
-  y desambiguar (sufijo numérico o alfabético) dejando el aviso en el informe.
+- **Corregido en v2.4**: `Resolve-UniqueSamAccountName` desambigua con sufijos `-2`, `-3`... sin
+  superar 20 caracteres; grupos y usuarios comparten el espacio de SAM usados; el aviso de
+  colisión queda en el informe y el mapa origen→destino apunta al SAM final.
+- Tests: `Resolve-UniqueSamAccountName` (base libre, `-2`, `-3`, mayúsculas, `MaxLength`),
+  `deja la colision al resolver con Resolve-UniqueSamAccountName` y
+  `desambigua dos SAM truncados en colision y asigna cada membresia a su cuenta`.
 
 ### 13.3 Medio — en contactos solo se escapa la coma del RDN
 
-`$nombreSeguroRDN = ($nombreContacto -replace ',', ' -')` no escapa `+ = < > ; " \` ni los
-espacios al principio o al final, que son especiales en un RDN. Los usuarios sí los sanean
-(`Convert-SafeCommonName`). Un contacto con `+` o `=` puede producir un DN distinto del esperado
-o fallar al crearse.
+`$nombreSeguroRDN = ($nombreContacto -replace ',', ' -')` no escapaba `+ = < > ; " \` ni los
+espacios al principio o al final, que son especiales en un RDN.
 
-- Corrección propuesta: reutilizar el saneado del CN en los contactos o escapar el RDN con las
-  reglas de RFC 4514.
+- **Corregido en v2.4**: los contactos usan `Convert-SafeCommonName` igual que los usuarios y las
+  claves del mapa incluyen el nombre saneado.
+- Tests: `sanea los caracteres especiales de un RDN de contacto` y
+  `deriva el nombre de la OU del RDN y sanea los contactos con caracteres especiales`.
 
 ### 13.4 Medio — el nombre de OU traducido puede no coincidir con el RDN del DN calculado
 
-La OU se crea con `New-ADOrganizationalUnit -Name $nombreOU` (traducido y recortado), pero la
-comprobación de existencia y el informe usan `$nuevaRuta`, calculada por separado a partir del
-DN de origen. Si el saneado cambia el nombre, el DN real no es el que se comprueba ni el que
-queda en el informe.
+La OU se creaba con `New-ADOrganizationalUnit -Name $nombreOU` (traducido y recortado), pero la
+comprobación de existencia y el informe usaban `$nuevaRuta`, calculada por separado a partir del
+DN de origen. Si el saneado cambiaba el nombre, el DN real no era el que se comprobaba ni el que
+quedaba en el informe.
 
-- Corrección propuesta: derivar `-Name` del RDN de `$nuevaRuta` (una sola fuente de verdad) o
-  usar el DN devuelto por `New-ADOrganizationalUnit`.
+- **Corregido en v2.4**: `Get-RdnValue` extrae y desescapa el valor del primer RDN (RFC 4514,
+  incluidos bytes UTF-8 en hexadecimal); `-Name` sale del RDN de `$nuevaRuta`; se usa el DN
+  devuelto por `New-ADOrganizationalUnit -PassThru` (con `$nuevaRuta` como respaldo); y
+  `Get-ParentContainerPath` respeta comas escapadas.
+- Tests: `Get-RdnValue`, `Get-ParentContainerPath` con coma escapada y
+  `deriva el nombre de la OU del RDN y sanea los contactos con caracteres especiales`.
 
 ### 13.5 Estado de la suite
 
-`tests/AD-Migration-Studio.Tests.ps1` — **65 pruebas, 0 fallos**, sin dominio y sin módulo
+`tests/AD-Migration-Studio.Tests.ps1` — **87 pruebas, 0 fallos**, sin dominio y sin módulo
 `ActiveDirectory`. Cobertura por función: `Initialize-TextMap`, `Convert-DomainText`,
-`Convert-SafeSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`,
-`Get-ParentContainerPath`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`,
-`Test-InitialPassword`, `Resolve-MembershipTarget` y `Get-ResultSummary`; más integración con
+`Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`,
+`Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`,
+`Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`,
+`Resolve-MembershipTarget`, `Get-ResultSummary` e `Invoke-MigrationRollback`; más
+`Import-LocalData` con mocks de los cmdlets de AD (`tests/ADStubs.ps1`), integración con
 `examples/synthetic/` y una comprobación de que el archivo se carga sin efectos secundarios.
 
 En integración continua (`.github/workflows/ci.yml`) se ejecutan PSScriptAnalyzer con

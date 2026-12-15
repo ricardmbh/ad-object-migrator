@@ -6,10 +6,10 @@
 
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
-- **Versión:** 2.3.2 (menú interactivo de consola)
+- **Versión:** 2.4.0 (menú interactivo de consola)
 - **Estado:** funcional; usada en una migración real entre bosques distintos
 - **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
-- **Pruebas:** 65 pruebas Pester sobre la lógica pura, sin dominio ni módulo `ActiveDirectory`
+- **Pruebas:** 87 pruebas Pester sobre la lógica pura y la importación simulada con mocks, sin dominio ni módulo `ActiveDirectory`
 - **Autor:** Ricard Miguel Barzaga Herrera
 - **Licencia:** MIT
 
@@ -30,13 +30,14 @@
    - Crea contactos, grupos y usuarios en su OU correspondiente
    - Aplica una **contraseña inicial** definida por el administrador con **cambio obligatorio en el próximo inicio de sesión**
    - Restaura las membresías, incluidas las de contactos y grupos anidados
+   - Admite **simulación** con `-WhatIf`, guarda un **transcript** de la sesión y **revierte** los objetos creados si la importación se aborta
 3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy` y cuentas integradas conocidas.
 
 ## Demo
 
 La herramienta necesita un dominio real, así que aquí hay dos materiales distintos y conviene no
 confundirlos: las **capturas** son de una ejecución real, con el dominio tapado; el **informe**
-es sintético, creado a mano para mostrar los tres estados posibles.
+es sintético, creado a mano para mostrar los estados posibles.
 
 ### Capturas
 
@@ -80,6 +81,7 @@ problemas de codificación entre consolas y versiones de PowerShell.
 
 - `OK` — el objeto se creó o la membresía se añadió.
 - `Omitido` — no era aplicable o ya existía; el motivo va en la columna `Message`.
+- `Simulado` — con `-WhatIf` se habría creado o añadido, pero no se escribió nada.
 - `Error` — fallo real que hay que corregir antes de repetir la importación.
 
 ## Referencias al dominio anterior
@@ -124,6 +126,9 @@ Para un caso con etiquetas no alineadas posicionalmente, se puede ajustar el map
 # Opción A: script
 .\src\AD-Migration-Studio.ps1
 
+# Simulación: recorre la importación sin escribir en el dominio
+.\src\AD-Migration-Studio.ps1 -WhatIf
+
 # Opción B: ejecutable
 # No hay binario publicado todavía: el .exe se genera aparte con PS2EXE,
 # no se firma y no se versiona en el repositorio.
@@ -138,11 +143,43 @@ Menú:
 4. Salir
 ```
 
-**Flujo recomendado:** opción **2**, revisar los CSV, y después opción **3**. La opción 1 encadena ambas sin revisión intermedia.
+**Flujo recomendado:** opción **2**, revisar los CSV, y después `-WhatIf` para ver qué se
+crearía, y por último la opción **3** para importar de verdad. La opción 1 encadena extracción
+e importación sin revisión intermedia.
+
+### Simulación (`-WhatIf`)
+
+Con `-WhatIf` (en el arranque del script o al llamar a `Import-LocalData` desde una sesión que
+lo haya cargado con dot-sourcing):
+
+- No se pide la contraseña inicial.
+- No se crea, modifica ni deshabilita nada en Active Directory.
+- Cada objeto que se habría creado queda como `Simulado` en `simulacion_AAAAMMDD_HHMMSS.csv`.
+- Se sigue escribiendo el transcript de la sesión en la caché local.
+
+La simulación usa los mismos cálculos de nombres, OU, SAM y membresías que la importación real
+y consulta en solo lectura los objetos existentes en destino (los que ya existen se marcan
+`Omitido`), pero no crea, modifica ni deshabilita nada.
+
+### Transcript, informe y rollback
+
+- **Transcript:** `sesion_AAAAMMDD_HHMMSS.log` en la caché, con la salida completa de la
+  importación. Si `Start-Transcript` falla, se avisa y la importación continúa.
+- **Informe:** `resultado_AAAAMMDD_HHMMSS.csv` al terminar una importación real y
+  `simulacion_AAAAMMDD_HHMMSS.csv` en una simulación.
+- **Rollback:** si una importación real se aborta (por ejemplo, un CSV ilegible o un error no
+  controlado) después de haber creado objetos, se eliminan en orden inverso los DN creados en
+  esa ejecución con `Remove-ADObject -Recursive`. El resultado se guarda en
+  `rollback_AAAAMMDD_HHMMSS.csv` (`Rollback` o `Error`). La importación no se considera
+  completada y no se genera informe `resultado_*.csv`.
+
+Límites del rollback: solo borra objetos creados por esa ejecución de la importación. No quita
+miembros añadidos a grupos que ya existían en destino ni deshace cambios hechos fuera de la
+herramienta. Si falla el borrado de un objeto, lo registra como `Error` y sigue con el resto.
 
 La caché se guarda en `C:\AD_Migration_Cache`:
 
-| Archivo | Columnas |
+| Archivo | Contenido |
 |---|---|
 | `1_OUs.csv` | Name, DistinguishedName |
 | `2_Contactos.csv` | Name, DisplayName, GivenName, Surname, Mail, Description, TargetOU |
@@ -151,18 +188,34 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 | `5_Membresias.csv` | GroupSam, MemberSam, MemberClass, MemberDistinguishedName |
 | `metadata.xml` | OldDomainFQDN, OldDomainDN |
 | `resultado_AAAAMMDD_HHMMSS.csv` | Object, Type, Status, Message (informe de la importación) |
+| `simulacion_AAAAMMDD_HHMMSS.csv` | Igual que el informe, con estado `Simulado` (`-WhatIf`) |
+| `sesion_AAAAMMDD_HHMMSS.log` | Transcript de la sesión de importación |
+| `rollback_AAAAMMDD_HHMMSS.csv` | Object, Type, Status, Message (objetos revertidos o fallidos) |
 
 ## Tests
 
-La lógica que no toca Active Directory está separada en funciones puras, así que se prueba **sin dominio y sin el módulo `ActiveDirectory`**:
+La lógica que no toca Active Directory está separada en funciones puras, y la importación se
+prueba con mocks de los cmdlets de AD. Todo se ejecuta **sin dominio y sin el módulo
+`ActiveDirectory`**:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Path .\tests -Output Detailed"
 ```
 
-- **65 pruebas Pester 5.7.1**: traducción de etiquetas del dominio (límite de palabra, mayúsculas, idempotencia), saneado y truncado de `sAMAccountName` y de CN, rutas de OU, requisitos y validación de la contraseña inicial, resolución de membresías (usuarios, grupos anidados, contactos, cuentas de equipo) y resumen del informe.
-- **Integración** con las muestras de `examples/synthetic/`: OUs sin etiquetas del origen, SAM válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los tres estados.
-- Dos pruebas fijan **a propósito** fallos conocidos pendientes de la v2.4 (colisión de SAM al truncar a 20 caracteres y límite real de `sAMAccountName` en grupos). Ver `docs/auditoria.md` §13.
+- **87 pruebas Pester 5.7.1**:
+  - lógica pura: traducción de etiquetas del dominio (límite de palabra, mayúsculas,
+    idempotencia), saneado y truncado de `sAMAccountName` y de CN, desambiguación de SAM
+    (`Resolve-UniqueSamAccountName`), rutas de OU, valor de RDN (`Get-RdnValue`), requisitos y
+    validación de la contraseña inicial, resolución de membresías y resumen del informe;
+  - importación simulada con stubs de AD (`tests/ADStubs.ps1`): `-WhatIf` sin escrituras ni
+    petición de contraseña, importación real con propiedades y membresías, colisión de SAM
+    truncados, saneado de contactos y OU con caracteres especiales, rollback con fallo
+    inyectado y transcript.
+- **Integración** con las muestras de `examples/synthetic/`: OUs sin etiquetas del origen, SAM
+  válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los
+  estados esperados.
+- Las pruebas de `Import-LocalData` usan mocks de los cmdlets de `ActiveDirectory`; no
+  sustituyen una prueba contra un dominio real.
 
 Para probar sin ejecutar el menú, el script se carga con dot-sourcing y no tiene efectos secundarios:
 
@@ -183,8 +236,7 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 | Buzones de Exchange | Solo se migran grupos de distribución |
 | `manager`, `proxyAddresses`, `primaryGroupID`, `extensionAttribute*` | No se copian |
 | Cuentas gMSA/MSA y de servicio | Se migran como cuentas normales: debe tratarse aparte |
-| Log de sesión | Hay informe CSV por objeto; no hay `Start-Transcript` |
-| Modo simulación y rollback | No implementados |
+| Rollback incompleto | Solo borra objetos creados por la ejecución; no quita miembros añadidos a grupos preexistentes |
 | Dominios del mismo bosque | No probado |
 
 ## Seguridad
@@ -194,7 +246,9 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 - Se valida localmente antes de crear nada: longitud según la política del dominio y, si la complejidad está activa, al menos 3 de 4 categorías. Aun así, Active Directory puede rechazar una contraseña por contener partes del nombre de la cuenta: en ese caso el informe lo indica por usuario.
 - La contraseña es **compartida** por todas las cuentas, que se crean habilitadas. Se mitiga con el cambio obligatorio en el próximo inicio de sesión, pero existe una ventana de riesgo: para producción conviene habilitar las cuentas por lotes o generar una contraseña por usuario.
 - La herramienta **no modifica** la política de contraseñas del dominio.
-- Cada objeto se registra en el informe CSV con estado `OK`, `Omitido` o `Error`; las membresías de cuentas de equipo o de objetos no creados se marcan como `Omitido` con el motivo, y los errores reales quedan como `Error`.
+- Los estados del informe son `OK`, `Omitido`, `Simulado` o `Error`; las membresías de cuentas de equipo o de objetos no creados se marcan como `Omitido` con el motivo, y los errores reales quedan como `Error`.
+- El transcript de sesión y los informes CSV contienen nombres, DN y mensajes de la importación: la carpeta de caché debe protegerse igual que los CSV extraídos.
+- En `-WhatIf` no se solicita ni se valida la contraseña inicial, no se escribe en el dominio y el informe queda como `simulacion_*.csv`.
 - Si generas un `.exe` con PS2EXE, no estará firmado: SmartScreen y algunos antivirus lo marcarán como sospechoso.
 
 ## Documentación
@@ -213,7 +267,7 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 - **v2.3 (aplicada)** — sustitución de etiquetas del dominio antiguo en nombres, SAM, correos, descripciones y DNs, con límite de palabra e idempotencia
 - **v2.3.1 (aplicada)** — comprobación de credenciales canceladas y de OU destino inexistente antes de crear cada usuario
 - **v2.3.2 (aplicada)** — funciones puras con parámetros, carga sin dominio (dot-sourcing sin menú), comprobaciones de requisitos en tiempo de ejecución, versión en variable única, 65 pruebas Pester y CI con PSScriptAnalyzer
-- **v2.4** — `Start-Transcript`, `-WhatIf`, rollback con registro de DN creados
+- **v2.4 (aplicada)** — simulación con `-WhatIf` en los siete puntos de escritura, transcript de sesión, rollback de objetos creados y corrección de los cuatro hallazgos de la auditoría §13 (SAM de grupo a 20, desambiguación de SAM, saneado de contactos y nombre de OU desde el RDN)
 - **v3.0** — GUI WPF para administradores noveles
 - **v3.1** — migración de perfiles de usuario
 
