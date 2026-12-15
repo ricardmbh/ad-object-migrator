@@ -743,9 +743,14 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
     }
 
     It 'revierte en orden inverso y deja informe de rollback si la importacion se aborta' {
-        Mock Import-Csv -ParameterFilter { $Path -like '*5_Membresias.csv' } { throw 'fallo simulado leyendo membresias' }
+        # Cache sin 5_Membresias.csv: Import-Csv falla despues de crear los 13 objetos previos
+        $dirRollback = Join-Path $TestDrive 'cache-rollback'
+        New-Item -ItemType Directory -Path $dirRollback -Force | Out-Null
+        foreach ($archivo in '1_OUs.csv','2_Contactos.csv','3_Grupos.csv','4_Usuarios.csv','metadata.xml') {
+            Copy-Item -Path (Join-Path $script:ExamplesDir $archivo) -Destination (Join-Path $dirRollback $archivo)
+        }
 
-        Import-LocalData -CacheDir $script:CacheEjemplos
+        Import-LocalData -CacheDir $dirRollback
 
         $script:AdCalls.NewOU.Count | Should -Be 5
         $script:AdCalls.NewContact.Count | Should -Be 2
@@ -756,10 +761,9 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $script:AdCalls.Removed[12] | Should -Be 'OU=Empresa,DC=destino,DC=local'
         Should -Invoke Stop-Transcript -Times 1 -Exactly
 
-        $rollbacks = @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'rollback_*.csv')
-        $rollbacks.Count | Should -BeGreaterOrEqual 1
-        $ultimo = $rollbacks | Sort-Object LastWriteTime | Select-Object -Last 1
-        $filas = Import-Csv -Path $ultimo.FullName -Encoding UTF8
+        $rollbacks = @(Get-ChildItem -Path $dirRollback -Filter 'rollback_*.csv')
+        $rollbacks.Count | Should -Be 1
+        $filas = Import-Csv -Path $rollbacks[0].FullName -Encoding UTF8
         $filas.Count | Should -Be 13
         @($filas | Where-Object { $_.Status -ne 'Rollback' }).Count | Should -Be 0
     }
