@@ -26,7 +26,7 @@ Parches aplicados (0 errores de parseo y 0 errores de PSScriptAnalyzer tras cada
 | Referencias al dominio anterior en nombres, SAM y correos | **Corregido (v2.3)**: mapa de etiquetas FQDN con límite de palabra, conservación de mayúsculas e idempotencia |
 | §8 M1 `Get-ADDomain` se ejecuta al cargar el script | **Corregido (v2.3.2)**: se mueve a `Initialize-MigrationEnvironment`; el archivo se puede cargar fuera de un dominio |
 | §9 Versión escrita a mano en el banner | **Corregido (v2.3.2)**: `$script:StudioVersion`, con test que impide duplicarla |
-| §9 Lógica no testeable | **Mitigado (v2.3.2/v2.4)**: funciones puras con parámetros y 87 pruebas Pester sobre lógica pura e importación con mocks; la interfaz sigue usando `Write-Host` |
+| §9 Lógica no testeable | **Mitigado (v2.3.2/v2.4)**: funciones puras con parámetros y 100 pruebas Pester sobre lógica pura, importación con mocks y extracción remota simulada; la interfaz sigue usando `Write-Host` |
 | §11 P3 Tests Pester + PSScriptAnalyzer en CI | **Hecho (v2.3.2)**: `tests/` y `.github/workflows/ci.yml` |
 | §7 Cuentas de servicio y privilegiadas | **Pendiente** (P1) |
 | §8–§9 Medio y bajo | **Parcial**: `-WhatIf`/`SupportsShouldProcess` y transcript hechos en v2.4; resto pendiente (P2) |
@@ -254,7 +254,7 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 | **P1** | `-WhatIf` con `SupportsShouldProcess` | 2 h |
 | **P2** | Rollback con registro de DN creados | 3 h |
 | **P2** | Separar lógica de UI (funciones con parámetros, sin `Read-Host` dentro) | **parcial en v2.3.2/v2.4** |
-| **P3** | Tests Pester + PSScriptAnalyzer en CI | **hecho en v2.3.2** (87 pruebas en v2.4) |
+| **P3** | Tests Pester + PSScriptAnalyzer en CI | **hecho en v2.3.2** (100 pruebas en v2.4) |
 | **P3** | GUI WPF | 2–3 días |
 
 Los puntos **P0** y **P1** de la tabla están cubiertos (v2.1–v2.4): el informe CSV y el
@@ -266,7 +266,7 @@ siguen en la hoja de ruta.
 
 ## 12. Lo que hay que decir en una entrevista
 
-> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir, y añadí simulación con `-WhatIf`, log de sesión y rollback de los objetos creados si la importación se aborta. Separé la lógica que no depende del directorio y la cubrí con 87 pruebas automáticas que corren en integración continua, sin necesidad de un dominio, usando mocks para la importación. Sé dónde están sus límites: no migra contraseñas ni perfiles, el rollback no deshace cambios en grupos preexistentes y la suite no sustituye una prueba contra un dominio real."
+> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir, y añadí simulación con `-WhatIf`, log de sesión y rollback de los objetos creados si la importación se aborta. Separé la lógica que no depende del directorio y la cubrí con 100 pruebas automáticas que corren en integración continua, sin necesidad de un dominio, usando mocks para la importación; además la validé de extremo a extremo en un laboratorio aislado con datos sintéticos. Sé dónde están sus límites: no migra contraseñas ni perfiles, el rollback no deshace cambios en grupos preexistentes y la suite con mocks no sustituye una migración de producción."
 
 Eso es una respuesta de ingeniero. Y es verdad.
 
@@ -326,14 +326,37 @@ quedaba en el informe.
 
 ### 13.5 Estado de la suite
 
-`tests/AD-Migration-Studio.Tests.ps1` — **87 pruebas, 0 fallos**, sin dominio y sin módulo
+`tests/AD-Migration-Studio.Tests.ps1` — **100 pruebas, 0 fallos**, sin dominio y sin módulo
 `ActiveDirectory`. Cobertura por función: `Initialize-TextMap`, `Convert-DomainText`,
 `Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`,
 `Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`,
-`Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`,
-`Resolve-MembershipTarget`, `Get-ResultSummary` e `Invoke-MigrationRollback`; más
-`Import-LocalData` con mocks de los cmdlets de AD (`tests/ADStubs.ps1`), integración con
+`Test-OUEnSimulacion`, `Test-GrupoPredeterminadoDominio`, `Resolve-ContactTargetOu`,
+`Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`,
+`Get-ResultSummary` e `Invoke-MigrationRollback`; más `Import-LocalData` con mocks de los
+cmdlets de AD (`tests/ADStubs.ps1`), `Export-RemoteData` simulado, integración con
 `examples/synthetic/` y una comprobación de que el archivo se carga sin efectos secundarios.
+
+### 13.6 Hallazgos del laboratorio real (corregidos en v2.4.0, commit `57f0e3a`)
+
+La prueba con dos bosques sintéticos (`origen.test` / `destino.test`) detectó seis problemas
+reales, todos corregidos y cubiertos por pruebas:
+
+- **`-WhatIf` con destino vacío**: las OUs simuladas se registran con `Test-OUEnSimulacion` y no
+  se consulta `Get-ADObject -SearchBase` sobre ellas; antes los usuarios quedaban como `Error`.
+- **Membresías de contactos al extraer**: se lee el atributo `Member` de cada grupo y se resuelve
+  cada DN con `Get-ADObject`; `Get-ADGroupMember` omite los contactos.
+- **`TargetOU` con comas escapadas**: se obtiene con `Get-ParentContainerPath`.
+- **Membresías de contactos al importar**: se añaden con `Set-ADGroup -Add @{ member = $dn }`;
+  `Add-ADGroupMember` no resuelve contactos por DN.
+- **Rollback de OUs protegidas**: se desactiva `ProtectedFromAccidentalDeletion` solo en las OUs
+  creadas antes de `Remove-ADObject -Recursive`.
+- **Grupos predeterminados del dominio**: se excluyen de la extracción y de sus membresías por el
+  RID del SID (`Test-GrupoPredeterminadoDominio`).
+
+Validación de extremo a extremo (16/12/2026): extracción (13 OUs, 5 contactos, 10 grupos,
+12 usuarios y 21 membresías), simulación (60 `Simulado`, 1 `Omitido`, 0 `Error`), rollback
+controlado (40/40 objetos revertidos, 0 `Error`) e importación real (60 `OK`, 1 `Omitido`,
+0 `Error`) sobre dominio destino vacío.
 
 En integración continua (`.github/workflows/ci.yml`) se ejecutan PSScriptAnalyzer con
 `-Severity Error` y la suite completa en `windows-latest`.

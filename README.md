@@ -7,7 +7,7 @@
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
 - **Versión:** 2.4.0 (menú interactivo de consola)
-- **Estado:** funcional; versiones anteriores se usaron en una migración real entre bosques distintos. La v2.4.0 está pendiente de la prueba completa de extremo a extremo en el laboratorio
+- **Estado:** funcional; versiones anteriores se usaron en una migración real entre bosques distintos. La v2.4.0 se validó de extremo a extremo en un laboratorio aislado con dos bosques sintéticos (`origen.test` / `destino.test`), sin datos reales
 - **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
 - **Pruebas:** 100 pruebas Pester sobre la lógica pura, la importación simulada y la extracción con mocks, sin dominio ni módulo `ActiveDirectory`
 - **Autor:** Ricard Miguel Barzaga Herrera
@@ -223,7 +223,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Path .\te
   válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los
   estados esperados.
 - Las pruebas de `Import-LocalData` y `Export-RemoteData` usan mocks de los cmdlets de
-  `ActiveDirectory`; no sustituyen una prueba completa contra un dominio real.
+  `ActiveDirectory`. Además, la v2.4.0 se probó de extremo a extremo en un laboratorio aislado
+  con datos sintéticos (`origen.test` / `destino.test`): extracción, simulación `-WhatIf`,
+  importación real y rollback.
 
 Para probar sin ejecutar el menú, el script se carga con dot-sourcing y no tiene efectos secundarios:
 

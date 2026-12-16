@@ -12,11 +12,14 @@ Entregado en la v2.4.0:
   (`rollback_*.csv`). Límite: no quita miembros añadidos a grupos preexistentes.
 - **Hecho**: los cuatro hallazgos de `docs/auditoria.md` §13 cerrados (límite de SAM de grupo,
   colisión al truncar, escape del RDN de contactos y nombre de OU frente al RDN calculado).
-- La suite Pester pasó de 65 a **87 pruebas** con mocks de los cmdlets de AD (`tests/ADStubs.ps1`),
-  sin dominio.
+- **Hecho (16/12/2026)**: seis arreglos detectados en el laboratorio (`-WhatIf` sobre OUs
+  simuladas, membresías de contactos al extraer y al importar, `TargetOU` con comas escapadas,
+  rollback de OUs protegidas y exclusión de grupos predeterminados del dominio).
+- La suite Pester pasó de 65 a **100 pruebas** con mocks de los cmdlets de AD
+  (`tests/ADStubs.ps1`), sin dominio.
 
-Siguiente entrega: **v3.0**. Antes de ella, lo pendiente de la v2.x es la prueba contra un dominio
-de laboratorio.
+Siguiente entrega: **v3.0**. La prueba de extremo a extremo en el laboratorio aislado con datos
+sintéticos quedó completada el 16/12/2026 (ver `CHANGELOG.md`).
 
 ## v3.0 — Interfaz gráfica para administradores noveles
 
@@ -79,11 +82,13 @@ Cambios necesarios:
 ## v3.3 — Calidad
 
 - ~~Pruebas **Pester** para mapeo de DN, colisiones y construcción de membresías~~ — **hecho en
-  la v2.3.2** (`tests/` con 65 pruebas de la lógica pura, ampliadas a 87 en la v2.4, incluidas
-  importación con mocks de AD, `-WhatIf` y rollback).
+  la v2.3.2** (`tests/` con 65 pruebas de la lógica pura, ampliadas a 100 en la v2.4, incluidas
+  importación con mocks de AD, `-WhatIf`, rollback y extracción remota simulada).
 - ~~**PSScriptAnalyzer** en CI (GitHub Actions, runner Windows)~~ — **hecho en la v2.3.2**:
   `.github/workflows/ci.yml`, limitado a `-Severity Error`.
-- Pruebas de integración contra un dominio de laboratorio: lo único que la suite no cubre.
+- Pruebas de integración contra un dominio de laboratorio dentro de la suite Pester: la suite
+  automática sigue usando mocks; la validación real se hizo en el laboratorio aislado
+  `origen.test` / `destino.test`.
 - Publicación en PowerShell Gallery.
 - Versionado semántico y `CHANGELOG.md` (en uso desde la v2.3.0).
 

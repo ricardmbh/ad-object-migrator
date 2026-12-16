@@ -135,5 +135,5 @@ Reglas que hacen posible la capa pura:
 
 Con eso, `tests/AD-Migration-Studio.Tests.ps1` carga el script con dot-sourcing y prueba la capa
 pura y la importación con mocks de AD (`tests/ADStubs.ps1`) **sin dominio y sin el módulo
-`ActiveDirectory`**: 87 pruebas. La integración continua ejecuta esa suite y PSScriptAnalyzer en
+`ActiveDirectory`**: 100 pruebas. La integración continua ejecuta esa suite y PSScriptAnalyzer en
 `windows-latest`.

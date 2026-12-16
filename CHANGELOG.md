@@ -77,9 +77,10 @@ real (`origen.test` / `destino.test`).
 
 - El rollback no quita miembros añadidos a grupos que ya existían en destino ni deshace cambios
   externos a la herramienta.
-- La suite Pester se ejecuta con mocks. Los seis arreglos anteriores se verificaron por separado
-  en el laboratorio real (`origen.test` / `destino.test`), pero la importación completa de la
-  v2.4.0 sigue pendiente de la prueba de extremo a extremo en el laboratorio.
+- La suite Pester se ejecuta con mocks. La v2.4.0 se validó además de extremo a extremo
+  (extracción, simulación, importación real y rollback) el 16/12/2026 en un laboratorio aislado
+  con dos bosques sintéticos (`origen.test` / `destino.test`): 60 `OK`, 1 `Omitido` y 0 `Error`.
+  No se ha probado en un dominio de producción con datos reales.
 
 ## [2.3.2] - 2026-12-14
 
