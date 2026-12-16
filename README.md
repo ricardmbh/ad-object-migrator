@@ -7,9 +7,9 @@
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
 - **Versión:** 2.4.0 (menú interactivo de consola)
-- **Estado:** funcional; usada en una migración real entre bosques distintos
+- **Estado:** funcional; versiones anteriores se usaron en una migración real entre bosques distintos. La v2.4.0 está pendiente de la prueba completa de extremo a extremo en el laboratorio
 - **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
-- **Pruebas:** 87 pruebas Pester sobre la lógica pura y la importación simulada con mocks, sin dominio ni módulo `ActiveDirectory`
+- **Pruebas:** 100 pruebas Pester sobre la lógica pura, la importación simulada y la extracción con mocks, sin dominio ni módulo `ActiveDirectory`
 - **Autor:** Ricard Miguel Barzaga Herrera
 - **Licencia:** MIT
 
@@ -29,9 +29,9 @@
    - Recrea la jerarquía de OU de padres a hijos
    - Crea contactos, grupos y usuarios en su OU correspondiente
    - Aplica una **contraseña inicial** definida por el administrador con **cambio obligatorio en el próximo inicio de sesión**
-   - Restaura las membresías, incluidas las de contactos y grupos anidados
+   - Restaura las membresías, incluidas las de contactos (leyendo el atributo `Member` del grupo) y grupos anidados
    - Admite **simulación** con `-WhatIf`, guarda un **transcript** de la sesión y **revierte** los objetos creados si la importación se aborta
-3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy` y cuentas integradas conocidas.
+3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy`, cuentas integradas conocidas y grupos predeterminados del dominio (por el RID de su SID, incluidos los de `CN=Users`).
 
 ## Demo
 
@@ -159,7 +159,9 @@ lo haya cargado con dot-sourcing):
 
 La simulación usa los mismos cálculos de nombres, OU, SAM y membresías que la importación real
 y consulta en solo lectura los objetos existentes en destino (los que ya existen se marcan
-`Omitido`), pero no crea, modifica ni deshabilita nada.
+`Omitido`), pero no crea, modifica ni deshabilita nada. Las OUs que no se crean por estar en
+simulación se registran como simuladas y no se consultan con `Get-ADObject`, para que un
+destino vacío no produzca errores de «OU inexistente».
 
 ### Transcript, informe y rollback
 
@@ -169,7 +171,8 @@ y consulta en solo lectura los objetos existentes en destino (los que ya existen
   `simulacion_AAAAMMDD_HHMMSS.csv` en una simulación.
 - **Rollback:** si una importación real se aborta (por ejemplo, un CSV ilegible o un error no
   controlado) después de haber creado objetos, se eliminan en orden inverso los DN creados en
-  esa ejecución con `Remove-ADObject -Recursive`. El resultado se guarda en
+  esa ejecución con `Remove-ADObject -Recursive`. En las OUs creadas se desactiva antes
+  `ProtectedFromAccidentalDeletion` (las OUs nuevas nacen protegidas). El resultado se guarda en
   `rollback_AAAAMMDD_HHMMSS.csv` (`Rollback` o `Error`). La importación no se considera
   completada y no se genera informe `resultado_*.csv`.
 
@@ -202,20 +205,25 @@ prueba con mocks de los cmdlets de AD. Todo se ejecuta **sin dominio y sin el m�
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Path .\tests -Output Detailed"
 ```
 
-- **87 pruebas Pester 5.7.1**:
+- **100 pruebas Pester 5.7.1**:
   - lógica pura: traducción de etiquetas del dominio (límite de palabra, mayúsculas,
     idempotencia), saneado y truncado de `sAMAccountName` y de CN, desambiguación de SAM
-    (`Resolve-UniqueSamAccountName`), rutas de OU, valor de RDN (`Get-RdnValue`), requisitos y
-    validación de la contraseña inicial, resolución de membresías y resumen del informe;
+    (`Resolve-UniqueSamAccountName`), rutas de OU con comas escapadas, valor de RDN
+    (`Get-RdnValue`), detección de grupos predeterminados por SID y de OUs simuladas,
+    requisitos y validación de la contraseña inicial, resolución de membresías y resumen del
+    informe;
   - importación simulada con stubs de AD (`tests/ADStubs.ps1`): `-WhatIf` sin escrituras ni
-    petición de contraseña, importación real con propiedades y membresías, colisión de SAM
-    truncados, saneado de contactos y OU con caracteres especiales, rollback con fallo
-    inyectado y transcript.
+    petición de contraseña y sin consultar OUs simuladas, importación real con propiedades y
+    membresías (contactos con `Set-ADGroup`), colisión de SAM truncados, saneado de contactos y
+    OU con caracteres especiales, rollback que desprotege las OUs antes de borrarlas, fallo
+    inyectado y transcript;
+  - extracción remota simulada: membresías de contactos desde el atributo `Member`, `TargetOU`
+    con comas escapadas y exclusión de grupos predeterminados del dominio.
 - **Integración** con las muestras de `examples/synthetic/`: OUs sin etiquetas del origen, SAM
   válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los
   estados esperados.
-- Las pruebas de `Import-LocalData` usan mocks de los cmdlets de `ActiveDirectory`; no
-  sustituyen una prueba contra un dominio real.
+- Las pruebas de `Import-LocalData` y `Export-RemoteData` usan mocks de los cmdlets de
+  `ActiveDirectory`; no sustituyen una prueba completa contra un dominio real.
 
 Para probar sin ejecutar el menú, el script se carga con dot-sourcing y no tiene efectos secundarios:
 

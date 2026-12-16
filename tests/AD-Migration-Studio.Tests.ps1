@@ -217,6 +217,39 @@ Describe 'Get-ParentContainerPath' {
         Get-ParentContainerPath -Path 'OU=Perez\, Juan,OU=Empresa,DC=destino,DC=local' |
             Should -Be 'OU=Empresa,DC=destino,DC=local'
     }
+
+    It 'respeta comas y signos escapados en el CN de un contacto' {
+        Get-ParentContainerPath -Path 'CN=Proveedor\+Ejemplo\, S.A. (ORIGEN),OU=Contactos,OU=Empresa,DC=origen,DC=test' |
+            Should -Be 'OU=Contactos,OU=Empresa,DC=origen,DC=test'
+    }
+}
+
+Describe 'Test-OUEnSimulacion' {
+    BeforeAll {
+        $script:Simuladas = @{
+            'ou=empresa,dc=destino,dc=local' = $true
+            'ou=soporte,ou=usuarios,ou=empresa,dc=destino,dc=local' = $true
+        }
+    }
+
+    It 'detecta la propia OU simulada' {
+        Test-OUEnSimulacion -Path 'OU=Soporte,OU=Usuarios,OU=Empresa,DC=destino,DC=local' -Simuladas $script:Simuladas | Should -BeTrue
+    }
+
+    It 'detecta una ruta hija de una OU simulada aunque no figure ella misma' {
+        Test-OUEnSimulacion -Path 'OU=Inexistente,OU=Empresa,DC=destino,DC=local' -Simuladas $script:Simuladas | Should -BeTrue
+    }
+
+    It 'no considera simuladas las rutas que no cuelgan de una OU simulada' {
+        Test-OUEnSimulacion -Path 'CN=Users,DC=destino,DC=local' -Simuladas $script:Simuladas | Should -BeFalse
+        Test-OUEnSimulacion -Path 'DC=destino,DC=local' -Simuladas $script:Simuladas | Should -BeFalse
+    }
+
+    It 'devuelve falso con ruta vacia o sin OUs simuladas' {
+        Test-OUEnSimulacion -Path '' -Simuladas $script:Simuladas | Should -BeFalse
+        Test-OUEnSimulacion -Path 'OU=Empresa,DC=destino,DC=local' -Simuladas @{} | Should -BeFalse
+        Test-OUEnSimulacion -Path 'OU=Empresa,DC=destino,DC=local' -Simuladas $null | Should -BeFalse
+    }
 }
 
 Describe 'Resolve-ContactTargetOu' {
@@ -407,6 +440,25 @@ Describe 'Get-ResultSummary' {
     }
 }
 
+Describe 'Test-GrupoPredeterminadoDominio' {
+    It 'reconoce los RIDs de los grupos predeterminados del dominio' {
+        foreach ($rid in 498,512,513,514,515,516,517,518,519,520,521,522,525,526,527,553,571,572) {
+            Test-GrupoPredeterminadoDominio -Sid "S-1-5-21-1-2-3-$rid" | Should -BeTrue
+        }
+    }
+
+    It 'no confunde grupos normales ni grupos integrados' {
+        Test-GrupoPredeterminadoDominio -Sid 'S-1-5-21-1-2-3-1101' | Should -BeFalse
+        Test-GrupoPredeterminadoDominio -Sid 'S-1-5-21-1-2-3-1520' | Should -BeFalse
+        Test-GrupoPredeterminadoDominio -Sid 'S-1-5-32-544' | Should -BeFalse
+    }
+
+    It 'trata un SID vacio o nulo como no predeterminado' {
+        Test-GrupoPredeterminadoDominio -Sid '' | Should -BeFalse
+        Test-GrupoPredeterminadoDominio -Sid $null | Should -BeFalse
+    }
+}
+
 Describe 'Muestras sinteticas del repositorio' {
     BeforeAll {
         $script:mapa = Initialize-TextMap -OldFQDN 'origen.local' -NewFQDN 'destino.local' -WarningAction SilentlyContinue
@@ -485,7 +537,8 @@ Describe 'El script se puede cargar sin dominio' {
     It 'define las funciones puras sin ejecutar el menu' {
         foreach ($nombre in 'Convert-DomainText','Convert-SafeSamAccountName','Convert-SafeCommonName',
                            'Convert-DistinguishedPath','Resolve-PasswordRequirements','Test-InitialPassword',
-                           'Resolve-MembershipTarget','Get-ResultSummary') {
+                           'Resolve-MembershipTarget','Get-ResultSummary','Test-GrupoPredeterminadoDominio',
+                           'Test-OUEnSimulacion') {
             Get-Command $nombre -CommandType Function -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
         }
     }
@@ -581,7 +634,18 @@ Describe 'Get-RdnValue' {
 Describe 'Invoke-MigrationRollback' {
     BeforeEach {
         $script:Borrados = New-Object System.Collections.ArrayList
-        Mock Remove-ADObject { param($Identity) [void]$script:Borrados.Add($Identity) }
+        $script:ProteccionesQuitadas = New-Object System.Collections.ArrayList
+        $script:EventosRollback = New-Object System.Collections.ArrayList
+        Mock Set-ADOrganizationalUnit {
+            param($Identity, $ProtectedFromAccidentalDeletion)
+            [void]$script:ProteccionesQuitadas.Add("$Identity|$ProtectedFromAccidentalDeletion")
+            [void]$script:EventosRollback.Add("Set:$Identity")
+        }
+        Mock Remove-ADObject {
+            param($Identity)
+            [void]$script:Borrados.Add($Identity)
+            [void]$script:EventosRollback.Add("Remove:$Identity")
+        }
     }
 
     It 'elimina en orden inverso al de creacion' {
@@ -598,6 +662,21 @@ Describe 'Invoke-MigrationRollback' {
         $script:Borrados[1] | Should -Be 'CN=Uno,OU=A,DC=destino'
         $script:Borrados[2] | Should -Be 'OU=A,DC=destino'
         Should -Invoke Remove-ADObject -Times 3 -Exactly
+    }
+
+    It 'desactiva la proteccion de las OUs creadas antes de eliminarlas y solo de las OUs' {
+        $creados = @(
+            [pscustomobject]@{ DistinguishedName = 'OU=A,DC=destino'; Type = 'OU' },
+            [pscustomobject]@{ DistinguishedName = 'CN=Uno,OU=A,DC=destino'; Type = 'Usuario' },
+            [pscustomobject]@{ DistinguishedName = 'OU=B,DC=destino'; Type = 'OU' }
+        )
+        $r = @(Invoke-MigrationRollback -Created $creados)
+        @($r | Where-Object { $_.Status -ne 'Rollback' }).Count | Should -Be 0
+        $script:ProteccionesQuitadas.Count | Should -Be 2
+        $script:ProteccionesQuitadas | Should -Contain 'OU=A,DC=destino|False'
+        $script:ProteccionesQuitadas | Should -Contain 'OU=B,DC=destino|False'
+        @($script:ProteccionesQuitadas | Where-Object { $_ -like 'CN=*' }).Count | Should -Be 0
+        ($script:EventosRollback -join ' > ') | Should -Be 'Set:OU=B,DC=destino > Remove:OU=B,DC=destino > Remove:CN=Uno,OU=A,DC=destino > Set:OU=A,DC=destino > Remove:OU=A,DC=destino'
     }
 
     It 'continua con el resto si uno falla y lo marca como Error' {
@@ -617,6 +696,7 @@ Describe 'Invoke-MigrationRollback' {
         $r = @(Invoke-MigrationRollback -Created $creados -WhatIf)
         $r[0].Status | Should -Be 'Simulado'
         Should -Invoke Remove-ADObject -Times 0 -Exactly
+        Should -Invoke Set-ADOrganizationalUnit -Times 0 -Exactly
     }
 }
 
@@ -651,6 +731,7 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
             NewUser    = New-Object System.Collections.ArrayList
             Disable    = New-Object System.Collections.ArrayList
             AddMember  = New-Object System.Collections.ArrayList
+            ProtectOU  = New-Object System.Collections.ArrayList
             Removed    = New-Object System.Collections.ArrayList
         }
         Mock Start-Transcript { }
@@ -679,7 +760,8 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         }
         Mock Set-ADGroup {
             param($Identity, $Add)
-            [void]$script:AdCalls.SetGroup.Add("$Identity|$($Add.mail)")
+            if ($Add.ContainsKey('mail'))   { [void]$script:AdCalls.SetGroup.Add("$Identity|mail|$($Add.mail)") }
+            if ($Add.ContainsKey('member')) { [void]$script:AdCalls.SetGroup.Add("$Identity|member|$($Add.member)") }
         }
         Mock New-ADUser {
             param($Name, $SamAccountName, $Path)
@@ -688,10 +770,21 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         }
         Mock Disable-ADAccount { param($Identity) [void]$script:AdCalls.Disable.Add($Identity) }
         Mock Add-ADGroupMember { param($Identity, $Members) [void]$script:AdCalls.AddMember.Add("$Identity|$Members") }
+        Mock Set-ADOrganizationalUnit {
+            param($Identity, $ProtectedFromAccidentalDeletion)
+            [void]$script:AdCalls.ProtectOU.Add("$Identity|$ProtectedFromAccidentalDeletion")
+        }
         Mock Remove-ADObject { param($Identity) [void]$script:AdCalls.Removed.Add($Identity) }
     }
 
     It 'con -WhatIf no escribe nada, no pide contrasena y genera informe de simulacion' {
+        # En un dominio vacio, consultar una OU simulada inexistente lanza este error.
+        Mock Get-ADObject {
+            param($Filter, $SearchBase)
+            if ($SearchBase) { throw 'No se encuentra el objeto de directorio' }
+            return $null
+        }
+
         Import-LocalData -CacheDir $script:CacheEjemplos -WhatIf
 
         $script:AdCalls.NewOU.Count | Should -Be 0
@@ -709,6 +802,7 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         Should -Invoke Disable-ADAccount -Times 0 -Exactly
         Should -Invoke Add-ADGroupMember -Times 0 -Exactly
         Should -Invoke Read-Host -Times 0 -Exactly
+        Should -Invoke Get-ADObject -Times 0 -Exactly
         Should -Invoke Start-Transcript -Times 1 -Exactly
         Should -Invoke Stop-Transcript -Times 1 -Exactly
 
@@ -717,6 +811,7 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $filas = Import-Csv -Path $informes[0].FullName -Encoding UTF8
         $filas.Count | Should -Be 17
         @($filas | Where-Object { $_.Status -ne 'Simulado' }).Count | Should -Be 0
+        @($filas | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
         @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'resultado_*.csv').Count | Should -Be 0
     }
 
@@ -726,13 +821,17 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $script:AdCalls.NewOU.Count | Should -Be 5
         $script:AdCalls.NewContact.Count | Should -Be 2
         $script:AdCalls.NewGroup.Count | Should -Be 3
-        $script:AdCalls.SetGroup.Count | Should -Be 1
+        $script:AdCalls.SetGroup.Count | Should -Be 2
         $script:AdCalls.NewUser.Count | Should -Be 3
         $script:AdCalls.Disable.Count | Should -Be 1
-        $script:AdCalls.AddMember.Count | Should -Be 4
+        $script:AdCalls.AddMember.Count | Should -Be 3
+        $script:AdCalls.ProtectOU.Count | Should -Be 0
         Should -Invoke Start-Transcript -Times 1 -Exactly -ParameterFilter { $Path -match 'sesion_\d{8}_\d{6}\.log$' }
         Should -Invoke Stop-Transcript -Times 1 -Exactly
         $script:AdCalls.SetGroup[0] | Should -Match 'todos@destino\.example$'
+        # El contacto se agrega con Set-ADGroup (member), no con Add-ADGroupMember.
+        $script:AdCalls.SetGroup | Should -Contain 'gd-all-users|member|CN=Proveedor Ejemplo,OU=Contactos,OU=Empresa,DC=destino,DC=local'
+        @($script:AdCalls.AddMember | Where-Object { $_ -match 'Proveedor Ejemplo' }).Count | Should -Be 0
 
         $informes = @(Get-ChildItem -Path $script:CacheEjemplos -Filter 'resultado_*.csv')
         $informes.Count | Should -BeGreaterOrEqual 1
@@ -759,6 +858,9 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $script:AdCalls.Removed.Count | Should -Be 13
         $script:AdCalls.Removed[0] | Should -BeLike 'CN=Usuario Tres*'
         $script:AdCalls.Removed[12] | Should -Be 'OU=Empresa,DC=destino,DC=local'
+        # Las 5 OUs creadas se desprotegen antes de borrarlas en el rollback.
+        $script:AdCalls.ProtectOU.Count | Should -Be 5
+        @($script:AdCalls.ProtectOU | Where-Object { $_ -notlike '*,DC=destino,DC=local|False' }).Count | Should -Be 0
         Should -Invoke Stop-Transcript -Times 1 -Exactly
 
         $rollbacks = @(Get-ChildItem -Path $dirRollback -Filter 'rollback_*.csv')
@@ -831,5 +933,128 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $script:AdCalls.NewOU | Should -Contain 'Hijo|OU=Perez\, Juan,DC=destino,DC=local'
         $script:AdCalls.NewContact.Count | Should -Be 1
         $script:AdCalls.NewContact[0] | Should -Be 'Proveedor Ejemplo S.A.|OU=Perez\, Juan,DC=destino,DC=local'
+    }
+}
+
+Describe 'Export-RemoteData' {
+    BeforeEach {
+        $script:CacheDir = Join-Path $TestDrive ("extraccion-" + [guid]::NewGuid().ToString('N'))
+        $script:SourceServer = 'dc1.origen.test'
+        $script:SourceCred = [pscustomobject]@{ UserName = 'ORIGEN\Administrador' }
+        $script:SourceDomainFQDN = 'origen.test'
+        $script:SourceDomainDN = 'DC=origen,DC=test'
+
+        $script:ContactoComa = [pscustomobject]@{
+            Name              = 'Proveedor+Ejemplo, S.A. (ORIGEN)'
+            DisplayName       = 'Proveedor+Ejemplo, S.A. (ORIGEN)'
+            GivenName         = 'Ana'
+            Sn                = 'Ejemplo'
+            Mail              = 'ana@proveedor.example'
+            Description       = @('Proveedor externo')
+            DistinguishedName = 'CN=Proveedor\+Ejemplo\, S.A. (ORIGEN),OU=Contactos,OU=Empresa,DC=origen,DC=test'
+            ObjectClass       = 'contact'
+        }
+        $script:GruposExport = @(
+            [pscustomobject]@{
+                Name = 'GG-Soporte'; SamAccountName = 'gg-soporte'; GroupScope = 'Global'; GroupCategory = 'Security'
+                Description = @('Soporte'); Mail = ''
+                DistinguishedName = 'CN=GG-Soporte,OU=Grupos,OU=Empresa,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1101' }
+                Member = @('CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test')
+            },
+            [pscustomobject]@{
+                Name = 'DL-Avisos'; SamAccountName = 'dl-avisos'; GroupScope = 'DomainLocal'; GroupCategory = 'Distribution'
+                Description = @('Avisos'); Mail = ''
+                DistinguishedName = 'CN=DL-Avisos,OU=Grupos,OU=Empresa,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1102' }
+                Member = @(
+                    'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test',
+                    'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test'
+                )
+            },
+            [pscustomobject]@{
+                Name = 'Administradores de empresas'; SamAccountName = 'Administradores de empresas'; GroupScope = 'Universal'; GroupCategory = 'Security'
+                Description = @(); Mail = ''
+                DistinguishedName = 'CN=Administradores de empresas,CN=Users,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-519' }
+                Member = @()
+            }
+        )
+        $script:MiembrosPorDn = @{
+            'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test' = [pscustomobject]@{
+                SamAccountName = 'usuario.uno'; ObjectClass = 'user'
+                DistinguishedName = 'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test'
+            }
+            'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test' = [pscustomobject]@{
+                SamAccountName = $null; ObjectClass = 'contact'
+                DistinguishedName = 'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test'
+            }
+        }
+
+        Mock Get-ADOrganizationalUnit {
+            return @(
+                [pscustomobject]@{ Name = 'Empresa'; DistinguishedName = 'OU=Empresa,DC=origen,DC=test' },
+                [pscustomobject]@{ Name = 'Domain Controllers'; DistinguishedName = 'OU=Domain Controllers,DC=origen,DC=test' }
+            )
+        }
+        Mock Get-ADObject {
+            param($Filter, $Identity, $SearchBase, $Properties, $Server, $Credential)
+            if ($Identity) { return $script:MiembrosPorDn[[string]$Identity] }
+            if ($Filter -match 'contact') { return $script:ContactoComa }
+            return $null
+        }
+        Mock Get-ADGroup { return $script:GruposExport }
+        Mock Get-ADUser {
+            return @([pscustomobject]@{
+                Name = 'Usuario Uno'; DisplayName = 'Usuario Uno'; GivenName = 'Usuario'; Surname = 'Uno'
+                SamAccountName = 'usuario.uno'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1101' }
+                DistinguishedName = 'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test'
+            })
+        }
+        Mock Get-ADGroupMember { throw 'Get-ADGroupMember no debe usarse en la extraccion' }
+    }
+
+    It 'extrae las membresias de contactos leyendo el atributo Member' {
+        Export-RemoteData
+
+        $filas = Import-Csv -Path (Join-Path $script:CacheDir '5_Membresias.csv') -Encoding UTF8
+        $filas.Count | Should -Be 3
+        $contacto = @($filas | Where-Object { $_.MemberClass -eq 'contact' })
+        $contacto.Count | Should -Be 1
+        $contacto[0].GroupSam | Should -Be 'dl-avisos'
+        $contacto[0].MemberDistinguishedName | Should -Be 'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test'
+        @($filas | Where-Object { $_.GroupSam -eq 'dl-avisos' -and $_.MemberClass -eq 'user' }).Count | Should -Be 1
+        Should -Invoke Get-ADGroupMember -Times 0 -Exactly
+    }
+
+    It 'extrae TargetOU del contacto con coma escapada sin cortar el CN' {
+        Export-RemoteData
+
+        $filas = @(Import-Csv -Path (Join-Path $script:CacheDir '2_Contactos.csv') -Encoding UTF8)
+        $filas.Count | Should -Be 1
+        $filas[0].TargetOU | Should -Be 'OU=Contactos,OU=Empresa,DC=origen,DC=test'
+    }
+
+    It 'excluye los grupos predeterminados del dominio de grupos y membresias' {
+        Export-RemoteData
+
+        $grupos = Import-Csv -Path (Join-Path $script:CacheDir '3_Grupos.csv') -Encoding UTF8
+        $grupos.Count | Should -Be 2
+        @($grupos | Where-Object { $_.Name -like 'Administradores*' }).Count | Should -Be 0
+        $membresias = Import-Csv -Path (Join-Path $script:CacheDir '5_Membresias.csv') -Encoding UTF8
+        @($membresias | Where-Object { $_.GroupSam -like 'Administradores*' }).Count | Should -Be 0
+    }
+
+    It 'excluye Domain Controllers de las OUs extraidas' {
+        Export-RemoteData
+
+        $ous = @(Import-Csv -Path (Join-Path $script:CacheDir '1_OUs.csv') -Encoding UTF8)
+        $ous.Count | Should -Be 1
+        $ous[0].Name | Should -Be 'Empresa'
     }
 }

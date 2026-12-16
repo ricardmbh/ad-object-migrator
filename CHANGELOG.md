@@ -6,7 +6,8 @@ El proyecto usa [versionado semántico](https://semver.org/lang/es/) `MAJOR.MINO
 ## [2.4.0] - 2026-12-15
 
 Versión de simulación, trazabilidad y rollback, más los cuatro arreglos detectados al
-escribir las pruebas de la v2.3.2.
+escribir las pruebas de la v2.3.2 y los seis arreglos detectados al validar el laboratorio
+real (`origen.test` / `destino.test`).
 
 ### Añadido
 
@@ -19,11 +20,14 @@ escribir las pruebas de la v2.3.2.
   `sesion_AAAAMMDD_HHMMSS.log`, junto al informe. Si falla el transcript, se avisa y la
   importación continúa. `Stop-Transcript` se ejecuta siempre en `finally`.
 - **Rollback**: se registra cada objeto creado (DN, tipo y nombre) y, si la importación real se
-  aborta, se eliminan en orden inverso con `Remove-ADObject -Recursive`. El resultado se guarda
-  en `rollback_AAAAMMDD_HHMMSS.csv` (`Rollback` o `Error`); si falla un borrado, se anota y se
+  aborta, se eliminan en orden inverso con `Remove-ADObject -Recursive`. En las OUs creadas se
+  desactiva antes `ProtectedFromAccidentalDeletion`. El resultado se guarda en
+  `rollback_AAAAMMDD_HHMMSS.csv` (`Rollback` o `Error`); si falla un borrado, se anota y se
   continúa con el resto.
 - Funciones `Resolve-UniqueSamAccountName` (desambiguación de SAM con sufijos `-2`, `-3`... sin
-  superar 20 caracteres) y `Get-RdnValue` (valor del primer RDN con desescape RFC 4514).
+  superar 20 caracteres), `Get-RdnValue` (valor del primer RDN con desescape RFC 4514),
+  `Test-GrupoPredeterminadoDominio` (detecta por SID los grupos predeterminados del dominio) y
+  `Test-OUEnSimulacion` (detecta OUs simuladas con `-WhatIf`).
 - Stubs de AD en `tests/ADStubs.ps1` para probar la importación con mocks sin el módulo
   `ActiveDirectory`.
 
@@ -39,8 +43,8 @@ escribir las pruebas de la v2.3.2.
 - Los grupos y usuarios comparten el espacio de `sAMAccountName` durante la importación: si el
   SAM base ya está en uso, se desambigua y el aviso queda en el informe; el mapa origen→destino
   apunta al SAM final para que las membresías vayan a la cuenta correcta.
-- **Tests:** 87 pruebas Pester (antes 65), incluidas simulación con `-WhatIf`, importación real
-  con mocks, colisión de SAM, rollback y helpers nuevos.
+- **Tests:** 100 pruebas Pester (antes 65), incluidas simulación con `-WhatIf`, importación real
+  con mocks, colisión de SAM, rollback, extracción remota simulada y helpers nuevos.
 
 ### Corregido
 
@@ -52,13 +56,30 @@ escribir las pruebas de la v2.3.2.
   del RDN.
 - **§13.4** El nombre de la OU creada coincide con el RDN del DN calculado; el informe usa el DN
   real devuelto por AD.
+- **`-WhatIf` sobre destino vacío**: las OUs simuladas se registran y no se consulta
+  `Get-ADObject -SearchBase` sobre ellas. Antes, con el destino sin OUs, los usuarios quedaban
+  como `Error` («OU destino no accesible o inexistente») en lugar de `Simulado`.
+- **Membresías de contactos al extraer**: se lee el atributo `Member` de cada grupo y se
+  resuelve cada DN con `Get-ADObject`. `Get-ADGroupMember` omite los contactos aunque sean
+  miembros válidos.
+- **`TargetOU` de contactos con comas escapadas**: se obtiene con `Get-ParentContainerPath` en
+  lugar de un `-replace` que cortaba el CN en la coma escapada.
+- **Membresías de contactos al importar**: se agregan con
+  `Set-ADGroup -Add @{ member = $dn }`; `Add-ADGroupMember` no resuelve contactos por DN.
+- **Rollback de OUs**: se desactiva `ProtectedFromAccidentalDeletion` solo en las OUs creadas
+  por la importación antes de borrarlas; `Remove-ADObject -Recursive` fallaba con «Acceso
+  denegado» en OUs protegidas.
+- **Grupos predeterminados del dominio**: se excluyen de la extracción (y de sus membresías) por
+  el RID de su SID. Antes se exportaban los 18 grupos de `CN=Users` y, al truncar su SAM a 20
+  caracteres, la importación intentaba recrearlos como duplicados.
 
 ### Limitaciones conocidas
 
 - El rollback no quita miembros añadidos a grupos que ya existían en destino ni deshace cambios
   externos a la herramienta.
-- Sin prueba contra un dominio real: la importación se valida con mocks y la lógica pura con
-  Pester.
+- La suite Pester se ejecuta con mocks. Los seis arreglos anteriores se verificaron por separado
+  en el laboratorio real (`origen.test` / `destino.test`), pero la importación completa de la
+  v2.4.0 sigue pendiente de la prueba de extremo a extremo en el laboratorio.
 
 ## [2.3.2] - 2026-12-14
 

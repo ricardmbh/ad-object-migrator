@@ -62,6 +62,15 @@ function Get-ResultSummary {
     }
 }
 
+# Grupos predeterminados del dominio (RID fijo en el SID): ya existen en el
+# destino con el mismo nombre/SAM, a menudo de mas de 20 caracteres, y no deben
+# migrarse ni recrearse truncados.
+function Test-GrupoPredeterminadoDominio {
+    param([string]$Sid)
+    if ([string]::IsNullOrWhiteSpace($Sid)) { return $false }
+    return [bool]($Sid -match '-(498|512|513|514|515|516|517|518|519|520|521|522|525|526|527|553|571|572)$')
+}
+
 # ---------------------------------------------------------------------
 # Requisitos de ejecucion (sustituyen a los antiguos #Requires)
 # ---------------------------------------------------------------------
@@ -317,6 +326,24 @@ function Get-ParentContainerPath {
     return $Path
 }
 
+# Indica si una ruta de destino (o alguno de sus contenedores padre) corresponde
+# a una OU simulada con -WhatIf que no existe en el dominio destino.
+function Test-OUEnSimulacion {
+    param(
+        [string]$Path,
+        [System.Collections.IDictionary]$Simuladas
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or $null -eq $Simuladas) { return $false }
+    $actual = $Path
+    while (-not [string]::IsNullOrWhiteSpace($actual)) {
+        if ($Simuladas.Contains($actual.ToLowerInvariant())) { return $true }
+        $padre = Get-ParentContainerPath -Path $actual
+        if ([string]::IsNullOrEmpty($padre) -or $padre -eq $actual) { break }
+        $actual = $padre
+    }
+    return $false
+}
+
 # OU destino de un contacto: se queda con la parte que empieza por OU= o CN=.
 function Resolve-ContactTargetOu {
     param([string]$Path)
@@ -530,13 +557,13 @@ function Export-RemoteData {
         @{N="Surname"; E={[string]$_.Sn}}, `
         @{N="Mail"; E={[string]$_.Mail}}, `
         @{N="Description"; E={[string]($_.Description -join " ")}}, `
-        @{N="TargetOU"; E={[string]($_.DistinguishedName -replace '^CN=[^,]+,','')}} |
+        @{N="TargetOU"; E={[string](Get-ParentContainerPath -Path $_.DistinguishedName)}} |
     Export-Csv -Path "$script:CacheDir\2_Contactos.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # 3. Grupos
     Write-Host "3/5 Extrayendo Grupos remotos..." -ForegroundColor Yellow
     Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties Description, Mail |
-    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" } |
+    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) } |
     Select-Object `
         @{N="Name"; E={[string]$_.Name}}, `
         @{N="SamAccountName"; E={[string]$_.SamAccountName}}, `
@@ -544,7 +571,7 @@ function Export-RemoteData {
         @{N="GroupCategory"; E={[string]$_.GroupCategory}}, `
         @{N="Description"; E={[string]($_.Description -join " ")}}, `
         @{N="Mail"; E={[string]$_.Mail}}, `
-        @{N="TargetOU"; E={[string]($_.DistinguishedName -replace '^CN=[^,]+,','')}} |
+        @{N="TargetOU"; E={[string](Get-ParentContainerPath -Path $_.DistinguishedName)}} |
     Export-Csv -Path "$script:CacheDir\3_Grupos.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # 4. Usuarios
@@ -563,20 +590,39 @@ function Export-RemoteData {
         @{N="Description"; E={[string]($_.Description -join " ")}}, `
         @{N="OfficePhone"; E={[string]$_.telephoneNumber}}, `
         @{N="Enabled"; E={[string]$_.Enabled}}, `
-        @{N="TargetOU"; E={[string]($_.DistinguishedName -replace '^CN=[^,]+,','')}} |
+        @{N="TargetOU"; E={[string](Get-ParentContainerPath -Path $_.DistinguishedName)}} |
     Export-Csv -Path "$script:CacheDir\4_Usuarios.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # 5. Membresias
+    # Se lee el atributo Member del grupo y se resuelve cada DN con Get-ADObject:
+    # Get-ADGroupMember no devuelve los contactos aunque sean miembros validos.
     Write-Host "5/5 Extrayendo Membresias remotas..." -ForegroundColor Yellow
-    $gruposRemotos = Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred | Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.DistinguishedName -notmatch "CN=Builtin" }
-    $membresias = foreach ($g in $gruposRemotos) {
-        Get-ADGroupMember -Identity $g -Server $script:SourceServer -Credential $script:SourceCred -ErrorAction SilentlyContinue | Select-Object `
-            @{N="GroupSam"; E={[string]$g.SamAccountName}}, `
-            @{N="MemberSam"; E={[string]$_.SamAccountName}}, `
-            @{N="MemberClass"; E={[string]$_.objectClass}}, `
-            @{N="MemberDistinguishedName"; E={[string]$_.DistinguishedName}}
+    $gruposRemotos = Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties Member | Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) }
+    $membresias = @(
+        foreach ($g in $gruposRemotos) {
+            foreach ($miembroDn in @($g.Member)) {
+                if ([string]::IsNullOrWhiteSpace([string]$miembroDn)) { continue }
+                $objetoMiembro = $null
+                try {
+                    $objetoMiembro = Get-ADObject -Identity ([string]$miembroDn) -Server $script:SourceServer -Credential $script:SourceCred -Properties SamAccountName -ErrorAction Stop
+                } catch {
+                    $objetoMiembro = $null
+                }
+                if ($null -eq $objetoMiembro) { continue }
+                [pscustomobject]@{
+                    GroupSam                = [string]$g.SamAccountName
+                    MemberSam               = [string]$objetoMiembro.SamAccountName
+                    MemberClass             = [string]$objetoMiembro.ObjectClass
+                    MemberDistinguishedName = [string]$objetoMiembro.DistinguishedName
+                }
+            }
+        }
+    )
+    if ($membresias.Count -eq 0) {
+        Set-Content -Path "$script:CacheDir\5_Membresias.csv" -Value '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"' -Encoding UTF8
+    } else {
+        $membresias | Export-Csv -Path "$script:CacheDir\5_Membresias.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
     }
-    $membresias | Export-Csv -Path "$script:CacheDir\5_Membresias.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # Guardar metadatos de conexion para la importacion
     [PSCustomObject]@{
@@ -606,6 +652,11 @@ function Invoke-MigrationRollback {
 
         if ($PSCmdlet.ShouldProcess($dn, "Eliminar $tipo creado (rollback)")) {
             try {
+                # Las OU creadas por la importacion nacen protegidas contra borrado
+                # accidental; se desactiva la proteccion solo en ellas antes de borrar.
+                if ($tipo -eq 'OU') {
+                    Set-ADOrganizationalUnit -Identity $dn -ProtectedFromAccidentalDeletion $false -Confirm:$false -ErrorAction Stop
+                }
                 Remove-ADObject -Identity $dn -Recursive -Confirm:$false -ErrorAction Stop
                 Write-Host "   [ROLLBACK] $tipo eliminado: $dn" -ForegroundColor Yellow
                 $resultados += [pscustomobject]@{ Object = $dn; Type = $tipo; Status = 'Rollback'; Message = '' }
@@ -722,6 +773,8 @@ function Import-LocalData {
         $mapContactos = @{}
         # sAMAccountName ya reservados en esta importacion (grupos y usuarios comparten espacio)
         $samsUsados = @{}
+        # OUs que en -WhatIf no se crean en destino (para no consultarlas alli)
+        $ousSimuladas = @{}
 
         # Objetos creados en orden, para poder revertirlos si la importacion se aborta
         $creados = New-Object System.Collections.Generic.List[object]
@@ -757,6 +810,7 @@ function Import-LocalData {
                         }
                     } else {
                         Write-Host "   [OU SIMULADA] $nombreOU" -ForegroundColor DarkYellow
+                        $ousSimuladas[$nuevaRuta.ToLowerInvariant()] = $true
                         Add-Result -Object $nuevaRuta -Type 'OU' -Status 'Simulado'
                     }
                 } else {
@@ -781,9 +835,11 @@ function Import-LocalData {
                     $nombreFiltro = $nombreSeguroRDN -replace "'", "''"
 
                     $existe = $null
-                    try {
-                        $existe = Get-ADObject -Filter "Name -eq '$nombreFiltro' -and ObjectClass -eq 'contact'" -SearchBase $targetOU -ErrorAction Stop
-                    } catch { $existe = $null }
+                    if (-not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
+                        try {
+                            $existe = Get-ADObject -Filter "Name -eq '$nombreFiltro' -and ObjectClass -eq 'contact'" -SearchBase $targetOU -ErrorAction Stop
+                        } catch { $existe = $null }
+                    }
 
                     $clavesContacto = @(
                         ([string]$c.Name).ToLower(),
@@ -967,7 +1023,7 @@ function Import-LocalData {
                 # Get-ADObject falla al resolver -SearchBase si la OU destino no existe, y ese error no lo
                 # silencia -ErrorAction (salta antes de aplicar el filtro): se captura para no romper la consola.
                 $cnOcupado = $null
-                if (-not $usuarioExistente) {
+                if (-not $usuarioExistente -and -not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
                     try {
                         $cnOcupado = Get-ADObject -Filter "Name -eq '$cnFiltro'" -SearchBase $targetOU -ErrorAction Stop
                     } catch {
@@ -1066,7 +1122,13 @@ function Import-LocalData {
 
                 if ($PSCmdlet.ShouldProcess($resolucion.Group, "Agregar miembro $($resolucion.Target) al grupo $($resolucion.Group)")) {
                     try {
-                        Add-ADGroupMember -Identity $resolucion.Group -Members $resolucion.Target -Confirm:$false -ErrorAction Stop
+                        if (([string]$m.MemberClass).ToLowerInvariant() -match 'contact') {
+                            # Add-ADGroupMember no resuelve contactos por DN; Set-ADGroup con el
+                            # atributo member si los agrega.
+                            Set-ADGroup -Identity $resolucion.Group -Add @{ member = $resolucion.Target } -Confirm:$false -ErrorAction Stop
+                        } else {
+                            Add-ADGroupMember -Identity $resolucion.Group -Members $resolucion.Target -Confirm:$false -ErrorAction Stop
+                        }
                         Add-Result -Object $resolucion.Object -Type 'Membresia' -Status 'OK'
                     } catch {
                         Write-Warning "Error membresia $($resolucion.Group) <- $($resolucion.Target) : $($_.Exception.Message)"
