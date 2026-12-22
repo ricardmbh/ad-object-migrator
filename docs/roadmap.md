@@ -1,5 +1,30 @@
 ﻿# Roadmap
 
+## v2.5 — Exclusiones de Exchange/IIS, grupos integrados por SID y CN únicos — **hecho (2026-12-21)**
+
+Entregado en la v2.5.0 (publicada como release el 22/12/2026):
+
+- **Hecho**: la extracción omite los objetos de sistema de Exchange
+  (`CN=Microsoft Exchange System Objects`, `OU=Microsoft Exchange Security Groups`), los grupos de
+  Exchange estándar, `IIS_WPG`, las cuentas `IUSR_*`/`IWAM_*`, las cuentas de servicio Exchange
+  (`exchserviceacc`, `exch*`, `Exchange ...`) y los buzones de sistema (`SystemMailbox*`,
+  `HealthMailbox*`, `DiscoverySearchMailbox*`). Las membresías de los grupos excluidos tampoco se
+  exportan.
+- **Hecho**: `5_Membresias.csv` incluye `MemberSid`; las membresías cuyo miembro es un grupo
+  integrado del dominio o local se resuelven en destino por su SID real y no por el nombre visible,
+  de modo que los nombres localizados no rompen la importación.
+- **Hecho**: control de CN duplicados entre contactos, grupos y usuarios dentro de la misma OU
+  destino y frente a objetos de otra clase que ya ocupan el CN; el segundo objeto queda `Omitido`
+  con motivo.
+- La suite Pester pasó de 100 a **143 pruebas**; PSScriptAnalyzer con 0 errores.
+- **Hecho (21/12/2026)**: prueba de extremo a extremo en el laboratorio aislado `origen.test` /
+  `destino.test` con datos sintéticos: fase base (extracción 13/5/10/12/21, simulación 60
+  `Simulado` + 1 `Omitido`, rollback 40/40, importación 60 `OK` + 1 `Omitido`, 0 `Error`) y fase
+  enriquecida con `GG-Integrados` (2 integrados resueltos por SID), colisión de CN entre
+  contactos y señuelos Exchange/IIS excluidos (extracción 13/7/11/12/23, simulación 64 `Simulado`
+  + 2 `Omitido`, rollback 42/42, importación 64 `OK` + 2 `Omitido`, 0 `Error`). El mapeo
+  `builtin:RID` queda cubierto por Pester (AD rechaza anidar un grupo `Builtin` en DomainLocal).
+
 ## v2.4 — Simulación, rollback y log de sesión — **hecho (2026-12-15)**
 
 Entregado en la v2.4.0:

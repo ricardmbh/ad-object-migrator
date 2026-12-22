@@ -1,6 +1,6 @@
 # Arquitectura — AD Migration Studio
 
-> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión publicada (v2.4.0) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). La simulación (`-WhatIf`), el transcript y el rollback ya están implementados; siguen siendo propuesta la contraseña por usuario, la configuración externa (`config.psd1`), `manager` y la GUI.
+> **Nota:** este documento describe el diseño objetivo de la herramienta. Para el comportamiento exacto de la versión actual (v2.5.0) consulta el [`README`](../README.md) y la [`auditoría`](auditoria.md). La simulación (`-WhatIf`), el transcript y el rollback ya están implementados; siguen siendo propuesta la contraseña por usuario, la configuración externa (`config.psd1`), `manager` y la GUI.
 
 ## 1. Alcance
 
@@ -112,7 +112,7 @@ Un usuario puede tener como `manager` a alguien que todavía no existe, y un gru
 - ADMT (Active Directory Migration Tool) — para comparar alcance y limitaciones.
 - USMT (User State Migration Tool) — enfoque alternativo para la migración de perfiles.
 
-## 10. Estructura del código (v2.4.0)
+## 10. Estructura del código (v2.5.0)
 
 El proyecto mantiene la restricción de producto **un único `.ps1`**, sin módulos externos ni
 compilación. Para poderlo probar sin dominio, el archivo se organiza en tres capas:
@@ -121,7 +121,7 @@ compilación. Para poderlo probar sin dominio, el archivo se organiza en tres ca
 |---|---|---|
 | **Entrada** | Bloque final con la guarda `$MyInvocation.InvocationName -ne '.'`, `Test-MigrationPrerequisites`, `Initialize-MigrationEnvironment` y el menú; `[CmdletBinding(SupportsShouldProcess)]` y `-WhatIf` | Sí |
 | **E/S de directorio** | `Get-SourceConnection`, `Export-RemoteData`, `Import-LocalData` (crean objetos, escriben informes, transcript y rollback), `Invoke-MigrationRollback` | Sí (probadas con mocks en Pester) |
-| **Lógica pura** | `Initialize-TextMap`, `Convert-DomainText`, `Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`, `Get-ResultSummary` | **No** |
+| **Lógica pura** | `Initialize-TextMap`, `Convert-DomainText`, `Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`, `Test-OUEnSimulacion`, `Test-GrupoPredeterminadoDominio`, `Get-GrupoIntegradoKey`, `Test-RutaExchangeSistema`, `Test-CuentaIIS`, `Test-CuentaExchange`, `Test-GrupoExchange`, `Test-GrupoIIS`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`, `Get-ResultSummary` | **No** (salvo `Resolve-GrupoIntegradoDestino`, que consulta `Get-ADGroup`/`Get-ADDomain` en destino y se prueba con mocks) |
 
 Reglas que hacen posible la capa pura:
 
@@ -135,5 +135,20 @@ Reglas que hacen posible la capa pura:
 
 Con eso, `tests/AD-Migration-Studio.Tests.ps1` carga el script con dot-sourcing y prueba la capa
 pura y la importación con mocks de AD (`tests/ADStubs.ps1`) **sin dominio y sin el módulo
-`ActiveDirectory`**: 100 pruebas. La integración continua ejecuta esa suite y PSScriptAnalyzer en
+`ActiveDirectory`**: 143 pruebas. La integración continua ejecuta esa suite y PSScriptAnalyzer en
 `windows-latest`.
+
+### Exclusiones y reglas de membresía (v2.5.0)
+
+- **Extracción** (`Export-RemoteData`): no se exportan los objetos bajo
+  `CN=Microsoft Exchange System Objects` ni `OU=Microsoft Exchange Security Groups`, los grupos de
+  Exchange estándar, `IIS_WPG`, las cuentas `IUSR_*`/`IWAM_*`, las cuentas `exch*`/`Exchange ...`
+  ni los buzones de sistema (`SystemMailbox*`, `HealthMailbox*`, `DiscoverySearchMailbox*`).
+- **Grupos integrados**: `Get-GrupoIntegradoKey` clasifica el `MemberSid` de cada membresía en
+  `domain:RID` (grupos predeterminados del dominio) o `builtin:RID` (`S-1-5-32-RID`);
+  `Resolve-GrupoIntegradoDestino` busca ese SID en el destino con `Get-ADGroup -Identity`, y el
+  resultado se pasa a `Resolve-MembershipTarget` como `-BuiltinMap`. El mapa se calcula una vez
+  por importación.
+- **CN únicos**: `Import-LocalData` mantiene `$cnUsados` con claves `OU|CN` en minúsculas. Un CN
+  repetido dentro de la misma importación, o ya ocupado en destino por un objeto que no es el que
+  se está importando, deja el objeto como `Omitido` con un mensaje para revisión manual.

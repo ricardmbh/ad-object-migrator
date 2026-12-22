@@ -27,7 +27,7 @@ param ()
 # cuando el archivo se carga desde los tests.
 # ---------------------------------------------------------------------
 $script:CacheDir       = "C:\AD_Migration_Cache"
-$script:StudioVersion  = '2.4.0'
+$script:StudioVersion  = '2.5.0'
 $script:TargetDomain   = $null
 $script:TargetDomainDN = $null
 $script:TargetSuffix   = $null
@@ -69,6 +69,106 @@ function Test-GrupoPredeterminadoDominio {
     param([string]$Sid)
     if ([string]::IsNullOrWhiteSpace($Sid)) { return $false }
     return [bool]($Sid -match '-(498|512|513|514|515|516|517|518|519|520|521|522|525|526|527|553|571|572)$')
+}
+
+# Clave estable de un grupo integrado a partir de su SID:
+#   - dominio (S-1-5-21-...-RID) -> 'domain:RID' (p. ej. domain:513)
+#   - integrado local (S-1-5-32-RID) -> 'builtin:RID' (p. ej. builtin:544)
+# Solo se aceptan RIDs de grupos que existen por defecto en cualquier dominio.
+# Devuelve $null si el SID no corresponde a un grupo integrado conocido.
+function Get-GrupoIntegradoKey {
+    param([string]$Sid)
+    if ([string]::IsNullOrWhiteSpace($Sid)) { return $null }
+    $sidLimpio = $Sid.Trim()
+
+    if ($sidLimpio -match '^S-1-5-32-(\d+)$') {
+        return "builtin:$($matches[1])"
+    }
+    if ($sidLimpio -match '^S-1-5-21-\d+-\d+-\d+-(\d+)$') {
+        $rid = $matches[1]
+        if ($rid -in @('498','512','513','514','515','516','517','518','519','520','521','522','525','526','527','553','571','572')) {
+            return "domain:$rid"
+        }
+    }
+    return $null
+}
+
+# Rutas de objetos de sistema de Exchange: contenedor de sistema (Exchange
+# 5.5/2003) y OU de grupos de seguridad (Exchange 2007+). Sus objetos no se migran.
+function Test-RutaExchangeSistema {
+    param([string]$DistinguishedName)
+    if ([string]::IsNullOrWhiteSpace($DistinguishedName)) { return $false }
+    return [bool]($DistinguishedName -match '(^|,)(CN=Microsoft Exchange System Objects|OU=Microsoft Exchange Security Groups)(,|$)')
+}
+
+# Cuentas anonimas o de proceso de IIS: nombres reservados por Windows.
+function Test-CuentaIIS {
+    param([string]$SamAccountName)
+    if ([string]::IsNullOrWhiteSpace($SamAccountName)) { return $false }
+    return [bool]($SamAccountName.Trim() -match '^(IUSR|IWAM)(_|$)')
+}
+
+# Cuentas de servicio de Exchange (conocidas por nombre/SAM) o bajo su contenedor de sistema.
+function Test-CuentaExchange {
+    param(
+        [string]$SamAccountName,
+        [string]$Name,
+        [string]$DisplayName,
+        [string]$DistinguishedName
+    )
+    if (Test-RutaExchangeSistema -DistinguishedName $DistinguishedName) { return $true }
+    $sam  = ([string]$SamAccountName).Trim()
+    $nom  = ([string]$Name).Trim()
+    $disp = ([string]$DisplayName).Trim()
+    if ($sam -match '^exch(ange|service)') { return $true }
+    if ($nom -match '^(Exchange(\s|$)|SystemMailbox|HealthMailbox|DiscoverySearchMailbox)') { return $true }
+    if ($disp -match '^(Exchange(\s|$)|SystemMailbox|HealthMailbox|DiscoverySearchMailbox)') { return $true }
+    return $false
+}
+
+# Grupos de seguridad estandar de Exchange (incluidos los heredados de Exchange 5.5/2003).
+function Test-GrupoExchange {
+    param(
+        [string]$Name,
+        [string]$SamAccountName
+    )
+    $nombres = @(
+        'exchange domain servers',
+        'exchange enterprise servers',
+        'exchange services',
+        'exchange install domain servers',
+        'exchange servers',
+        'exchange trusted subsystem',
+        'exchange windows permissions',
+        'exchange organization administrators',
+        'exchange recipient administrators',
+        'exchange view-only administrators',
+        'exchange public folder administrators',
+        'exchange recovery management'
+    )
+    $nombre = if ([string]::IsNullOrWhiteSpace($Name)) { '' } else { $Name.Trim().ToLowerInvariant() }
+    if ($nombres -contains $nombre) { return $true }
+    $sam = if ([string]::IsNullOrWhiteSpace($SamAccountName)) { '' } else { $SamAccountName.Trim().ToLowerInvariant() }
+    if ($nombres -contains $sam) { return $true }
+    # AD limita el sAMAccountName de grupo a 20 caracteres: aceptar el nombre de la
+    # lista truncado por ese limite (p. ej. 'Exchange Domain Serv').
+    if ($sam.Length -eq 20) {
+        foreach ($candidato in $nombres) {
+            if ($candidato.Length -gt 20 -and $candidato.StartsWith($sam, [System.StringComparison]::Ordinal)) { return $true }
+        }
+    }
+    return $false
+}
+
+# Grupo de trabajo de IIS 6 (IIS_WPG): solo tiene sentido en el servidor que
+# hospeda IIS; sus cuentas (IUSR/IWAM) tampoco se migran.
+function Test-GrupoIIS {
+    param([string]$Name, [string]$SamAccountName)
+    foreach ($candidato in @($Name, $SamAccountName)) {
+        if ([string]::IsNullOrWhiteSpace($candidato)) { continue }
+        if ($candidato.Trim() -ieq 'IIS_WPG') { return $true }
+    }
+    return $false
 }
 
 # ---------------------------------------------------------------------
@@ -412,9 +512,11 @@ function Resolve-MembershipTarget {
         [string]$MemberSam,
         [string]$MemberClass,
         [string]$MemberDn,
+        [string]$MemberSid = '',
         [System.Collections.IDictionary]$UserMap,
         [System.Collections.IDictionary]$GroupMap,
         [System.Collections.IDictionary]$ContactMap,
+        [System.Collections.IDictionary]$BuiltinMap = $null,
         [string]$OldDomainDN,
         [string]$NewDomainDN,
         [System.Collections.IDictionary]$Map = $script:TextMap
@@ -458,16 +560,24 @@ function Resolve-MembershipTarget {
             $miembroDestino = $UserMap[$samMiembro.ToLower()]
         } elseif ($GroupMap -and $GroupMap.Contains($samMiembro.ToLower())) {
             $miembroDestino = $GroupMap[$samMiembro.ToLower()]
-        } elseif ($samMiembro.EndsWith('$')) {
-            # Cuentas de equipo: esta herramienta no migra equipos
-            return [pscustomobject]@{
-                Group = $grupoDestino; Target = $null; Status = 'Omitido'; Message = 'Cuenta de equipo: no se migran equipos'
-                Object = "$grupoDestino <- $samMiembro"
-            }
         } else {
-            return [pscustomobject]@{
-                Group = $grupoDestino; Target = $null; Status = 'Omitido'; Message = 'Miembro no creado o excluido en origen (cuenta de servicio, cuenta integrada o creacion fallida)'
-                Object = "$grupoDestino <- $samMiembro"
+            # Grupos integrados (Domain Users, Domain Computers, Administradores...):
+            # existen en todo dominio destino; se mapean por el RID de su SID para
+            # no depender del idioma ni del nombre localizado.
+            $claveIntegrado = Get-GrupoIntegradoKey -Sid $MemberSid
+            if ($claveIntegrado -and $BuiltinMap -and $BuiltinMap.Contains($claveIntegrado)) {
+                $miembroDestino = [string]$BuiltinMap[$claveIntegrado]
+            } elseif ($samMiembro.EndsWith('$')) {
+                # Cuentas de equipo: esta herramienta no migra equipos
+                return [pscustomobject]@{
+                    Group = $grupoDestino; Target = $null; Status = 'Omitido'; Message = 'Cuenta de equipo: no se migran equipos'
+                    Object = "$grupoDestino <- $samMiembro"
+                }
+            } else {
+                return [pscustomobject]@{
+                    Group = $grupoDestino; Target = $null; Status = 'Omitido'; Message = 'Miembro no creado o excluido en origen (cuenta de servicio, cuenta integrada o creacion fallida)'
+                    Object = "$grupoDestino <- $samMiembro"
+                }
             }
         }
     }
@@ -483,6 +593,45 @@ function Resolve-MembershipTarget {
         Group = $grupoDestino; Target = $miembroDestino; Status = 'OK'; Message = ''
         Object = "$grupoDestino <- $miembroDestino"
     }
+}
+
+# Busca en el dominio destino el grupo que corresponde a una clave de grupo
+# integrado ('domain:RID' o 'builtin:RID') usando el SID real. Devuelve su
+# sAMAccountName (o su DN si no trae SAM) o $null si no se puede resolver.
+function Resolve-GrupoIntegradoDestino {
+    param([string]$Key)
+    if ($Key -notmatch '^(domain|builtin):(\d+)$') { return $null }
+    $tipo = $matches[1]
+    $rid = $matches[2]
+
+    if ($tipo -eq 'builtin') {
+        $identidad = "S-1-5-32-$rid"
+    } else {
+        $dominioSid = $null
+        if ($script:TargetDomain -and $script:TargetDomain.DomainSID) {
+            $dominioSid = [string]$script:TargetDomain.DomainSID
+        }
+        if ([string]::IsNullOrWhiteSpace($dominioSid)) {
+            try {
+                $dominio = Get-ADDomain -ErrorAction Stop
+                if ($dominio -and $dominio.DomainSID) { $dominioSid = [string]$dominio.DomainSID }
+            } catch { $dominioSid = $null }
+        }
+        if ([string]::IsNullOrWhiteSpace($dominioSid)) { return $null }
+        $identidad = "$dominioSid-$rid"
+    }
+
+    try {
+        $grupo = @(Get-ADGroup -Identity $identidad -ErrorAction Stop)[0]
+    } catch { return $null }
+    if (-not $grupo) { return $null }
+    if (-not [string]::IsNullOrWhiteSpace([string]$grupo.SamAccountName)) {
+        return ([string]$grupo.SamAccountName).Trim()
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$grupo.DistinguishedName)) {
+        return [string]$grupo.DistinguishedName
+    }
+    return $null
 }
 
 # ---------------------------------------------------------------------
@@ -543,13 +692,14 @@ function Export-RemoteData {
     # 1. OUs
     Write-Host "1/5 Extrayendo Unidades Organizativas remotas..." -ForegroundColor Yellow
     Get-ADOrganizationalUnit -Filter * -Server $script:SourceServer -Credential $script:SourceCred |
-    Where-Object { $_.DistinguishedName -notmatch "OU=Domain Controllers" } |
+    Where-Object { $_.DistinguishedName -notmatch "OU=Domain Controllers" -and -not (Test-RutaExchangeSistema -DistinguishedName $_.DistinguishedName) } |
     Select-Object @{N="Name"; E={[string]$_.Name}}, @{N="DistinguishedName"; E={[string]$_.DistinguishedName}} |
     Export-Csv -Path "$script:CacheDir\1_OUs.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # 2. Contactos
     Write-Host "2/5 Extrayendo Contactos remotos..." -ForegroundColor Yellow
     Get-ADObject -Filter 'ObjectClass -eq "contact"' -Server $script:SourceServer -Credential $script:SourceCred -Properties Name, DisplayName, GivenName, Sn, Mail, Description |
+    Where-Object { -not (Test-RutaExchangeSistema -DistinguishedName $_.DistinguishedName) } |
     Select-Object `
         @{N="Name"; E={[string]$_.Name}}, `
         @{N="DisplayName"; E={[string]$_.DisplayName}}, `
@@ -561,9 +711,11 @@ function Export-RemoteData {
     Export-Csv -Path "$script:CacheDir\2_Contactos.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
 
     # 3. Grupos
+    # Se excluyen los grupos predeterminados del dominio, los de Builtin, los de
+    # Exchange y los que cuelgan del contenedor de sistema de Exchange.
     Write-Host "3/5 Extrayendo Grupos remotos..." -ForegroundColor Yellow
     Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties Description, Mail |
-    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) } |
+    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) -and -not (Test-RutaExchangeSistema -DistinguishedName $_.DistinguishedName) -and -not (Test-GrupoExchange -Name $_.Name -SamAccountName $_.SamAccountName) -and -not (Test-GrupoIIS -Name $_.Name -SamAccountName $_.SamAccountName) } |
     Select-Object `
         @{N="Name"; E={[string]$_.Name}}, `
         @{N="SamAccountName"; E={[string]$_.SamAccountName}}, `
@@ -577,7 +729,7 @@ function Export-RemoteData {
     # 4. Usuarios
     Write-Host "4/5 Extrayendo Usuarios remotos..." -ForegroundColor Yellow
     Get-ADUser -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties DisplayName, GivenName, Surname, SamAccountName, Mail, Department, Title, Description, Enabled, telephoneNumber |
-    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SID.Value -notmatch "-500$|-501$|-502$" -and $_.SamAccountName -notin @('Administrator', 'Administrador', 'Guest', 'Invitado', 'krbtgt', 'DefaultAccount') } |
+    Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SID.Value -notmatch "-500$|-501$|-502$" -and $_.SamAccountName -notin @('Administrator', 'Administrador', 'Guest', 'Invitado', 'krbtgt', 'DefaultAccount') -and -not (Test-CuentaIIS -SamAccountName $_.SamAccountName) -and -not (Test-CuentaExchange -SamAccountName $_.SamAccountName -Name $_.Name -DisplayName $_.DisplayName -DistinguishedName $_.DistinguishedName) } |
     Select-Object `
         @{N="Name"; E={[string]$_.Name}}, `
         @{N="DisplayName"; E={[string]$_.DisplayName}}, `
@@ -597,29 +749,32 @@ function Export-RemoteData {
     # Se lee el atributo Member del grupo y se resuelve cada DN con Get-ADObject:
     # Get-ADGroupMember no devuelve los contactos aunque sean miembros validos.
     Write-Host "5/5 Extrayendo Membresias remotas..." -ForegroundColor Yellow
-    $gruposRemotos = Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties Member | Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) }
+    $gruposRemotos = Get-ADGroup -Filter * -Server $script:SourceServer -Credential $script:SourceCred -Properties Member | Where-Object { $_.IsCriticalSystemObject -ne $true -and $_.SamAccountName -notmatch "DnsAdmins|DnsUpdateProxy" -and $_.DistinguishedName -notmatch "CN=Builtin" -and -not (Test-GrupoPredeterminadoDominio -Sid ([string]$_.SID.Value)) -and -not (Test-RutaExchangeSistema -DistinguishedName $_.DistinguishedName) -and -not (Test-GrupoExchange -Name $_.Name -SamAccountName $_.SamAccountName) -and -not (Test-GrupoIIS -Name $_.Name -SamAccountName $_.SamAccountName) }
     $membresias = @(
         foreach ($g in $gruposRemotos) {
             foreach ($miembroDn in @($g.Member)) {
                 if ([string]::IsNullOrWhiteSpace([string]$miembroDn)) { continue }
                 $objetoMiembro = $null
                 try {
-                    $objetoMiembro = Get-ADObject -Identity ([string]$miembroDn) -Server $script:SourceServer -Credential $script:SourceCred -Properties SamAccountName -ErrorAction Stop
+                    $objetoMiembro = Get-ADObject -Identity ([string]$miembroDn) -Server $script:SourceServer -Credential $script:SourceCred -Properties SamAccountName, ObjectSid -ErrorAction Stop
                 } catch {
                     $objetoMiembro = $null
                 }
                 if ($null -eq $objetoMiembro) { continue }
+                $sidMiembro = ''
+                if ($objetoMiembro.ObjectSid) { $sidMiembro = [string]$objetoMiembro.ObjectSid }
                 [pscustomobject]@{
                     GroupSam                = [string]$g.SamAccountName
                     MemberSam               = [string]$objetoMiembro.SamAccountName
                     MemberClass             = [string]$objetoMiembro.ObjectClass
                     MemberDistinguishedName = [string]$objetoMiembro.DistinguishedName
+                    MemberSid               = $sidMiembro
                 }
             }
         }
     )
     if ($membresias.Count -eq 0) {
-        Set-Content -Path "$script:CacheDir\5_Membresias.csv" -Value '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"' -Encoding UTF8
+        Set-Content -Path "$script:CacheDir\5_Membresias.csv" -Value '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName","MemberSid"' -Encoding UTF8
     } else {
         $membresias | Export-Csv -Path "$script:CacheDir\5_Membresias.csv" -NoTypeInformation -Encoding UTF8 -WhatIf:$false
     }
@@ -773,6 +928,8 @@ function Import-LocalData {
         $mapContactos = @{}
         # sAMAccountName ya reservados en esta importacion (grupos y usuarios comparten espacio)
         $samsUsados = @{}
+        # CN ya reservados en esta importacion (contactos, grupos y usuarios comparten el espacio de nombres de la OU)
+        $cnUsados = @{}
         # OUs que en -WhatIf no se crean en destino (para no consultarlas alli)
         $ousSimuladas = @{}
 
@@ -833,11 +990,12 @@ function Import-LocalData {
                     # Mismo saneado que los usuarios: quita ', + \ " < > ; =' y espacios repetidos
                     $nombreSeguroRDN = Convert-SafeCommonName -DisplayName $nombreContacto -Fallback $nombreContacto
                     $nombreFiltro = $nombreSeguroRDN -replace "'", "''"
+                    $claveCnContacto = "$($targetOU.ToLowerInvariant())|$($nombreSeguroRDN.ToLowerInvariant())"
 
                     $existe = $null
-                    if (-not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
+                    if (-not $cnUsados.ContainsKey($claveCnContacto) -and -not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
                         try {
-                            $existe = Get-ADObject -Filter "Name -eq '$nombreFiltro' -and ObjectClass -eq 'contact'" -SearchBase $targetOU -ErrorAction Stop
+                            $existe = Get-ADObject -Filter "Name -eq '$nombreFiltro'" -SearchBase $targetOU -ErrorAction Stop
                         } catch { $existe = $null }
                     }
 
@@ -848,11 +1006,20 @@ function Import-LocalData {
                         ("CN=$($c.Name),$($c.TargetOU)").ToLower()
                     )
 
-                    if ($existe) {
-                        # Ya existe: registrar su DN para que las membresias puedan resolverlo
-                        $dnExistente = [string](@($existe)[0].DistinguishedName)
-                        foreach ($clave in $clavesContacto) { $mapContactos[$clave] = $dnExistente }
-                        Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'Omitido' -Message 'Ya existia en destino'
+                    if ($cnUsados.ContainsKey($claveCnContacto)) {
+                        Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'Omitido' -Message "CN '$nombreSeguroRDN' ya reservado por otro objeto de esta importacion en '$targetOU'; revisar manualmente"
+                    } elseif ($existe) {
+                        $objetoExistente = @($existe)[0]
+                        $claseExistente = ([string]$objetoExistente.ObjectClass).ToLowerInvariant()
+                        if ($claseExistente -match '^contact') {
+                            # Ya existe el contacto: registrar su DN para que las membresias puedan resolverlo
+                            $dnExistente = [string]$objetoExistente.DistinguishedName
+                            foreach ($clave in $clavesContacto) { $mapContactos[$clave] = $dnExistente }
+                            Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'Omitido' -Message 'Ya existia en destino'
+                        } else {
+                            # El CN lo ocupa otro objeto (usuario, grupo u OU): no se duplica
+                            Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'Omitido' -Message "CN '$nombreSeguroRDN' ya existe en '$targetOU' y no corresponde a este contacto; revisar manualmente"
+                        }
                     } else {
                         $dnContacto = "CN=$nombreSeguroRDN,$targetOU"
                         if ($PSCmdlet.ShouldProcess($dnContacto, "Crear contacto en $targetOU")) {
@@ -872,6 +1039,7 @@ function Import-LocalData {
                                 $dnCreado = if ($nuevoContacto -and $nuevoContacto.DistinguishedName) { [string]$nuevoContacto.DistinguishedName } else { $dnContacto }
                                 $creados.Add([pscustomobject]@{ DistinguishedName = $dnCreado; Type = 'Contacto'; Name = $nombreSeguroRDN })
                                 foreach ($clave in $clavesContacto) { $mapContactos[$clave] = $dnCreado }
+                                $cnUsados[$claveCnContacto] = $true
                                 Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'OK'
                             } catch {
                                 Write-Warning "Error contacto '$nombreContacto': $($_.Exception.Message)"
@@ -880,6 +1048,7 @@ function Import-LocalData {
                         } else {
                             Write-Host "   [CONTACTO SIMULADO] $nombreSeguroRDN" -ForegroundColor DarkYellow
                             foreach ($clave in $clavesContacto) { $mapContactos[$clave] = $dnContacto }
+                            $cnUsados[$claveCnContacto] = $true
                             Add-Result -Object $nombreContacto -Type 'Contacto' -Status 'Simulado'
                         }
                     }
@@ -920,6 +1089,18 @@ function Import-LocalData {
                 $targetOU = Convert-DistinguishedPath -Path $g.TargetOU -OldDomainDN $oldDomainDN -NewDomainDN $script:TargetDomainDN
                 $mailNuevo = if ($g.Mail) { Convert-DomainText -Text $g.Mail } else { $null }
                 $nombreGrupo = Convert-DomainText -Text $g.Name.Trim()
+                $nombreFiltro = $nombreGrupo -replace "'", "''"
+                $claveCnGrupo = "$($targetOU.ToLowerInvariant())|$($nombreGrupo.ToLowerInvariant())"
+
+                $cnOcupado = $null
+                if (-not $grupoExistente -and -not $cnUsados.ContainsKey($claveCnGrupo) -and -not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
+                    try {
+                        $cnOcupado = Get-ADObject -Filter "Name -eq '$nombreFiltro'" -SearchBase $targetOU -ErrorAction Stop
+                    } catch {
+                        Add-Result -Object $sam -Type 'Grupo' -Status 'Error' -Message "OU destino no accesible o inexistente: $targetOU"
+                        continue
+                    }
+                }
 
                 if ($grupoExistente) {
                     $samExistente = [string](@($grupoExistente)[0].SamAccountName)
@@ -927,6 +1108,10 @@ function Import-LocalData {
                     $mapGrupos[$samOrigen.ToLower()] = $samExistente
                     if ($sam.ToLower() -ne $samOrigen.ToLower()) { $mapGrupos[$sam.ToLower()] = $samExistente }
                     Add-Result -Object $sam -Type 'Grupo' -Status 'Omitido' -Message 'Ya existia en destino'
+                } elseif ($cnUsados.ContainsKey($claveCnGrupo)) {
+                    Add-Result -Object $sam -Type 'Grupo' -Status 'Omitido' -Message "CN '$nombreGrupo' ya reservado por otro objeto de esta importacion en '$targetOU'; revisar manualmente"
+                } elseif ($cnOcupado) {
+                    Add-Result -Object $sam -Type 'Grupo' -Status 'Omitido' -Message "CN '$nombreGrupo' ya existe en '$targetOU' y no corresponde a este grupo; revisar manualmente"
                 } else {
                     $dnGrupo = "CN=$nombreGrupo,$targetOU"
                     if ($PSCmdlet.ShouldProcess($dnGrupo, "Crear grupo $sam en $targetOU")) {
@@ -944,6 +1129,7 @@ function Import-LocalData {
                             $dnCreado = if ($nuevoGrupo -and $nuevoGrupo.DistinguishedName) { [string]$nuevoGrupo.DistinguishedName } else { $dnGrupo }
                             $creados.Add([pscustomobject]@{ DistinguishedName = $dnCreado; Type = 'Grupo'; Name = $sam })
                             $samsUsados[$sam.ToLower()] = $true
+                            $cnUsados[$claveCnGrupo] = $true
                             if ($mailNuevo) {
                                 if ($PSCmdlet.ShouldProcess($dnCreado, "Asignar mail al grupo $sam")) {
                                     Set-ADGroup -Identity $dnCreado -Add @{mail=$mailNuevo.Trim()} -Confirm:$false -ErrorAction SilentlyContinue
@@ -963,6 +1149,7 @@ function Import-LocalData {
                     } else {
                         Write-Host "   [GRUPO SIMULADO] $sam" -ForegroundColor DarkYellow
                         $samsUsados[$sam.ToLower()] = $true
+                        $cnUsados[$claveCnGrupo] = $true
                         $mapGrupos[$samOrigen.ToLower()] = $sam
                         $mapGrupos[$sam.ToLower()] = $sam
                         if ($avisoSam) { Add-Result -Object $sam -Type 'Grupo' -Status 'Simulado' -Message $avisoSam }
@@ -1019,11 +1206,12 @@ function Import-LocalData {
                 # CN saneado y sin colisiones dentro de la OU destino (New-ADUser usa -Name como CN)
                 $cnBase = Convert-SafeCommonName -DisplayName $displayName -Fallback $sam
                 $cnFiltro = $cnBase -replace "'", "''"
+                $claveCnUsuario = "$($targetOU.ToLowerInvariant())|$($cnBase.ToLowerInvariant())"
 
                 # Get-ADObject falla al resolver -SearchBase si la OU destino no existe, y ese error no lo
                 # silencia -ErrorAction (salta antes de aplicar el filtro): se captura para no romper la consola.
                 $cnOcupado = $null
-                if (-not $usuarioExistente -and -not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
+                if (-not $usuarioExistente -and -not $cnUsados.ContainsKey($claveCnUsuario) -and -not (Test-OUEnSimulacion -Path $targetOU -Simuladas $ousSimuladas)) {
                     try {
                         $cnOcupado = Get-ADObject -Filter "Name -eq '$cnFiltro'" -SearchBase $targetOU -ErrorAction Stop
                     } catch {
@@ -1038,6 +1226,8 @@ function Import-LocalData {
                     $mapUsuarios[$samOrigen.ToLower()] = $samExistente
                     $mapUsuarios[$sam.ToLower()] = $samExistente
                     Add-Result -Object $sam -Type 'Usuario' -Status 'Omitido' -Message 'Ya existia en destino'
+                } elseif ($cnUsados.ContainsKey($claveCnUsuario)) {
+                    Add-Result -Object $sam -Type 'Usuario' -Status 'Omitido' -Message "CN '$cnBase' ya reservado por otro objeto de esta importacion en '$targetOU'; revisar manualmente"
                 } elseif ($cnOcupado) {
                     # Hay un objeto con ese CN pero no es esta cuenta: no se duplica, se reporta
                     Add-Result -Object $sam -Type 'Usuario' -Status 'Omitido' -Message "CN '$cnBase' ya existe en '$targetOU' y no corresponde a este sAMAccountName; revisar manualmente"
@@ -1066,6 +1256,7 @@ function Import-LocalData {
                             $dnCreado = if ($nuevoUsuario -and $nuevoUsuario.DistinguishedName) { [string]$nuevoUsuario.DistinguishedName } else { "CN=$cnBase,$targetOU" }
                             $creados.Add([pscustomobject]@{ DistinguishedName = $dnCreado; Type = 'Usuario'; Name = $sam })
                             $samsUsados[$sam.ToLower()] = $true
+                            $cnUsados[$claveCnUsuario] = $true
 
                             if ($u.Enabled -eq "False") {
                                 if ($PSCmdlet.ShouldProcess($dnCreado, "Deshabilitar usuario $sam")) {
@@ -1086,6 +1277,7 @@ function Import-LocalData {
                         } else {
                             Write-Host "   [USUARIO SIMULADO] $sam" -ForegroundColor DarkYellow
                             $samsUsados[$sam.ToLower()] = $true
+                            $cnUsados[$claveCnUsuario] = $true
                             $mapUsuarios[$samOrigen.ToLower()] = $sam
                             $mapUsuarios[$sam.ToLower()] = $sam
                             if ($avisoSam) { Add-Result -Object $sam -Type 'Usuario' -Status 'Simulado' -Message $avisoSam }
@@ -1105,6 +1297,17 @@ function Import-LocalData {
             # 5. Membresias
             Write-Host "`n[5/5] Restaurando Membresias..." -ForegroundColor Yellow
             $membresias = Import-Csv -Path (Join-Path $CacheDir '5_Membresias.csv') -Encoding UTF8
+            # Grupos integrados del destino que aparezcan como miembro: se resuelven por
+            # el RID de su SID una sola vez por ejecucion (nombres localizados incluidos).
+            $mapIntegrados = @{}
+            foreach ($m in $membresias) {
+                $claveIntegrado = Get-GrupoIntegradoKey -Sid ([string]$m.MemberSid)
+                if (-not $claveIntegrado -or $mapIntegrados.ContainsKey($claveIntegrado)) { continue }
+                $destinoIntegrado = Resolve-GrupoIntegradoDestino -Key $claveIntegrado
+                if (-not [string]::IsNullOrWhiteSpace($destinoIntegrado)) {
+                    $mapIntegrados[$claveIntegrado] = $destinoIntegrado
+                }
+            }
             foreach ($m in $membresias) {
                 if ([string]::IsNullOrWhiteSpace($m.GroupSam)) {
                     Add-Result -Object '(grupo vacio)' -Type 'Membresia' -Status 'Omitido' -Message 'GroupSam vacio en el CSV'
@@ -1112,8 +1315,8 @@ function Import-LocalData {
                 }
 
                 $resolucion = Resolve-MembershipTarget -GroupSam $m.GroupSam -MemberSam $m.MemberSam -MemberClass $m.MemberClass `
-                    -MemberDn $m.MemberDistinguishedName -UserMap $mapUsuarios -GroupMap $mapGrupos -ContactMap $mapContactos `
-                    -OldDomainDN $oldDomainDN -NewDomainDN $script:TargetDomainDN
+                    -MemberDn $m.MemberDistinguishedName -MemberSid ([string]$m.MemberSid) -UserMap $mapUsuarios -GroupMap $mapGrupos -ContactMap $mapContactos `
+                    -BuiltinMap $mapIntegrados -OldDomainDN $oldDomainDN -NewDomainDN $script:TargetDomainDN
 
                 if ([string]::IsNullOrWhiteSpace($resolucion.Target)) {
                     Add-Result -Object $resolucion.Object -Type 'Membresia' -Status $resolucion.Status -Message $resolucion.Message

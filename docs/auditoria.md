@@ -4,6 +4,7 @@
 > Las referencias del tipo «línea 111» apuntan a ese archivo revisado, no al actual: en la v2.4 el script tiene 1193 líneas (910 en la v2.3.2, 663 en la v2.3.1) tras el refactor y las funciones añadidas.
 > El `.exe` **ya no está en el repositorio**: se retiró a una carpeta local y `*.exe` está en `.gitignore`.
 > **No se ejecutó contra Active Directory**: no había dominio disponible. Los hallazgos de lógica están verificados por lectura y pruebas con mocks; los de comportamiento deben confirmarse en un laboratorio.
+> Tras la v2.5.0 el script tiene 1458 líneas (1193 en la v2.4) y la suite Pester 143 pruebas.
 
 ---
 
@@ -35,6 +36,9 @@ Parches aplicados (0 errores de parseo y 0 errores de PSScriptAnalyzer tras cada
 | §13.3 Contactos con RDN sin sanear | **Corregido (v2.4)**: `Convert-SafeCommonName` en contactos |
 | §13.4 Nombre de OU frente al RDN | **Corregido (v2.4)**: nombre desde `Get-RdnValue`, DN real de `-PassThru` |
 | §4–§5 Simulación, transcript y rollback | **Implementado (v2.4)**: `-WhatIf`, `sesion_*.log`, `rollback_*.csv` con los límites documentados en el README |
+| Extracción de objetos de Exchange/IIS y cuentas de servicio | **Corregido (v2.5)**: `Export-RemoteData` excluye contenedores/grupos de Exchange, `IIS_WPG`, cuentas `IUSR_*`/`IWAM_*`, `exch*` y buzones de sistema (§14) |
+| Grupos integrados como miembros con nombres localizados | **Corregido (v2.5)**: mapeo por RID del SID en destino (`Get-GrupoIntegradoKey`, `Resolve-GrupoIntegradoDestino`) |
+| Membresías que apuntan a un CN/contacto inexistente o CN duplicado en la OU | **Corregido (v2.5)**: reserva de CN por OU (`$cnUsados`) y comprobación en destino sin limitar a contactos (§14) |
 
 Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas con una contraseña compartida (mitigado por el cambio obligatorio), no hay prueba contra un dominio real y el rollback no revierte membresías añadidas a grupos preexistentes ni cambios externos.
 
@@ -48,7 +52,7 @@ Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas
 | Módulos externos | Solo `ActiveDirectory` (RSAT) |
 | Interfaz | Menú de consola interactivo (4 opciones) |
 | Ejecutable | `.exe` sin firma digital que embebe el mismo script |
-| Escala probada | Cientos de OU y grupos, cientos de usuarios, miles de contactos y más de mil membresías |
+| Escala probada (laboratorio) | Datos sintéticos: 13 OU, entre 5 y 7 contactos, 10-11 grupos, 12 usuarios y 21-23 membresías según la fase |
 | Documentación vs código | **6 discrepancias importantes** (ver §4) |
 | Hallazgos de seguridad | 1 crítico de datos, 2 críticos de operación, 4 altos |
 
@@ -62,16 +66,16 @@ Lo que estos parches **no** resuelven: las cuentas se siguen creando habilitadas
 
 `examples/` no contenía ejemplos: contenía **una exportación real** del dominio.
 
-| Archivo | Registros | Contenido |
-|---|---|---|
-| `1_OUs.csv` | cientos | Estructura organizativa real |
-| `2_Contactos.csv` | miles | Nombres, correos y cargos de personas |
-| `3_Grupos.csv` | ~centenar | Grupos y descripciones internas |
-| `4_Usuarios.csv` | ~centenar | Nombres, correos, teléfonos, departamentos |
-| `5_Membresias.csv` | más de mil | Pertenencia de personas a grupos |
-| `metadata.xml` | — | FQDN y DN del dominio origen |
+| Archivo | Contenido |
+|---|---|
+| `1_OUs.csv` | Estructura organizativa real |
+| `2_Contactos.csv` | Nombres, correos y cargos de personas |
+| `3_Grupos.csv` | Grupos y descripciones internas |
+| `4_Usuarios.csv` | Nombres, correos, teléfonos, departamentos |
+| `5_Membresias.csv` | Pertenencia de personas a grupos |
+| `metadata.xml` | FQDN y DN del dominio origen |
 
-**Riesgo:** publicar esto en GitHub expone datos personales de miles de personas y la topología interna de la organización. En España o México eso entra de lleno en el RGPD/LFPDPPP; en cualquier país es un incidente de privacidad.
+**Riesgo:** publicar esto en GitHub expone datos personales de numerosas personas y la topología interna de la organización. En España o México eso entra de lleno en el RGPD/LFPDPPP; en cualquier país es un incidente de privacidad.
 
 **Acciones (completadas el 25/11/2026):**
 1. ✅ Exportación real sacada del repositorio y guardada en una carpeta local.
@@ -115,7 +119,7 @@ $passSecure = ConvertTo-SecureString $passPlana -AsPlainText -Force
 ```
 
 - `Read-Host` **muestra lo que se escribe**: cualquiera que mire la pantalla (o una grabación de sesión remota) ve la contraseña de todos los usuarios.
-- Esa misma contraseña se aplica a **todas** las cuentas y las cuentas se crean **habilitadas** (línea 271). Entre la creación y el primer inicio de sesión de cada persona hay una ventana en la que cientos de cuentas comparten una credencial conocida.
+- Esa misma contraseña se aplica a **todas** las cuentas y las cuentas se crean **habilitadas** (línea 271). Entre la creación y el primer inicio de sesión de cada persona hay una ventana en la que muchas cuentas comparten una credencial conocida.
 - `ChangePasswordAtLogon = $true` mitiga, pero no elimina la ventana.
 
 **Corrección recomendada:**
@@ -215,7 +219,7 @@ No hay exclusiones más allá de los SID `-500/-501/-502` y algunos nombres cono
 | M5 | 232 | `Set-ADGroup -Identity $sam` puede resolver otro grupo con el mismo SAM | Usar el DN devuelto por `New-ADGroup` |
 | M6 | 14 | Caché en ruta fija `C:\AD_Migration_Cache` sin ACL restrictiva | Parámetro + `icacls` + borrado al terminar |
 | M7 | 152 | Ordena OU por longitud del DN | Resolver el padre recursivamente |
-| M8 | 56-117 | Cada objeto es una llamada LDAP individual (miles de contactos) | `-Properties` mínimas, procesamiento por lotes, `Write-Progress` |
+| M8 | 56-117 | Cada objeto es una llamada LDAP individual (muchos contactos) | `-Properties` mínimas, procesamiento por lotes, `Write-Progress` |
 | M9 | 123 | `Export-Clixml` guarda el FQDN del origen en claro | Cifrar o no persistir |
 | M10 | — | No migra `manager`, `proxyAddresses`, `primaryGroupID`, `extensionAttribute*` | Documentar y priorizar |
 
@@ -266,7 +270,7 @@ siguen en la hoja de ruta.
 
 ## 12. Lo que hay que decir en una entrevista
 
-> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: cientos de unidades organizativas, cientos de usuarios y miles de membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir, y añadí simulación con `-WhatIf`, log de sesión y rollback de los objetos creados si la importación se aborta. Separé la lógica que no depende del directorio y la cubrí con 100 pruebas automáticas que corren en integración continua, sin necesidad de un dominio, usando mocks para la importación; además la validé de extremo a extremo en un laboratorio aislado con datos sintéticos. Sé dónde están sus límites: no migra contraseñas ni perfiles, el rollback no deshace cambios en grupos preexistentes y la suite con mocks no sustituye una migración de producción."
+> "Desarrollé una herramienta en PowerShell para migrar la estructura de un bosque de AD a otro: unidades organizativas, contactos, grupos, usuarios y membresías. Diseñé un flujo de dos fases —extracción a caché y construcción en destino— para poder revisar los datos antes de escribir, y añadí simulación con `-WhatIf`, log de sesión y rollback de los objetos creados si la importación se aborta. Separé la lógica que no depende del directorio y la cubrí con 100 pruebas automáticas que corren en integración continua, sin necesidad de un dominio, usando mocks para la importación; además la validé de extremo a extremo en un laboratorio aislado con datos sintéticos. Sé dónde están sus límites: no migra contraseñas ni perfiles, el rollback no deshace cambios en grupos preexistentes y la suite con mocks no sustituye una migración de producción."
 
 Eso es una respuesta de ingeniero. Y es verdad.
 
@@ -326,15 +330,35 @@ quedaba en el informe.
 
 ### 13.5 Estado de la suite
 
-`tests/AD-Migration-Studio.Tests.ps1` — **100 pruebas, 0 fallos**, sin dominio y sin módulo
-`ActiveDirectory`. Cobertura por función: `Initialize-TextMap`, `Convert-DomainText`,
-`Convert-SafeSamAccountName`, `Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`,
-`Convert-DistinguishedPath`, `Get-RdnValue`, `Get-ParentContainerPath`,
-`Test-OUEnSimulacion`, `Test-GrupoPredeterminadoDominio`, `Resolve-ContactTargetOu`,
-`Resolve-PasswordRequirements`, `Test-InitialPassword`, `Resolve-MembershipTarget`,
-`Get-ResultSummary` e `Invoke-MigrationRollback`; más `Import-LocalData` con mocks de los
-cmdlets de AD (`tests/ADStubs.ps1`), `Export-RemoteData` simulado, integración con
-`examples/synthetic/` y una comprobación de que el archivo se carga sin efectos secundarios.
+`tests/AD-Migration-Studio.Tests.ps1` — **143 pruebas, 0 fallos** (100 en la v2.4; las 43 nuevas
+son de la v2.5), sin dominio y sin módulo `ActiveDirectory`. Cobertura por función:
+`Initialize-TextMap`, `Convert-DomainText`, `Convert-SafeSamAccountName`,
+`Resolve-UniqueSamAccountName`, `Convert-SafeCommonName`, `Convert-DistinguishedPath`,
+`Get-RdnValue`, `Get-ParentContainerPath`, `Test-OUEnSimulacion`,
+`Test-GrupoPredeterminadoDominio`, `Get-GrupoIntegradoKey`, `Test-RutaExchangeSistema`,
+`Test-CuentaIIS`, `Test-CuentaExchange`, `Test-GrupoExchange`, `Test-GrupoIIS`,
+`Resolve-GrupoIntegradoDestino`, `Resolve-ContactTargetOu`, `Resolve-PasswordRequirements`,
+`Test-InitialPassword`, `Resolve-MembershipTarget`, `Get-ResultSummary` e
+`Invoke-MigrationRollback`; más `Import-LocalData` con mocks de los cmdlets de AD
+(`tests/ADStubs.ps1`), `Export-RemoteData` simulado (incluidas las exclusiones de Exchange/IIS y
+la columna `MemberSid`), integración con `examples/synthetic/` y una comprobación de que el
+archivo se carga sin efectos secundarios.
+
+Cambios de comportamiento de la v2.5.0 cubiertos por pruebas:
+
+- **Exclusiones de extracción**: OUs, contactos, grupos, usuarios y membresías de Exchange/IIS
+  (`Test-RutaExchangeSistema`, `Test-GrupoExchange`, `Test-GrupoIIS`, `Test-CuentaIIS`,
+  `Test-CuentaExchange`). `Test-GrupoExchange` acepta también el sAMAccountName truncado a 20
+  caracteres por AD cuando es prefijo exacto de un nombre de la lista.
+- **Grupos integrados por RID**: `Get-GrupoIntegradoKey` (`domain:RID` / `builtin:RID`),
+  `Resolve-GrupoIntegradoDestino` (`Get-ADGroup -Identity` con el SID del dominio o `S-1-5-32-RID`)
+  y `Resolve-MembershipTarget` con `-MemberSid`/`-BuiltinMap`; si no se puede resolver el
+  equivalente en destino, la membresía queda `Omitido`, no `Error`.
+- **CN únicos**: colisiones dentro de la misma importación (contacto/contacto, contacto/grupo,
+  grupo/usuario y viceversa) y frente a un objeto ya existente de otra clase; en `-WhatIf` se
+  registran como `Omitido`/`Simulado` sin errores.
+- `Import-LocalData` resuelve los grupos integrados una sola vez por ejecución (sin consultar
+  `Get-ADGroup` por cada fila de membresía).
 
 ### 13.6 Hallazgos del laboratorio real (corregidos en v2.4.0, commit `57f0e3a`)
 
@@ -360,3 +384,43 @@ controlado (40/40 objetos revertidos, 0 `Error`) e importación real (60 `OK`, 1
 
 En integración continua (`.github/workflows/ci.yml`) se ejecutan PSScriptAnalyzer con
 `-Severity Error` y la suite completa en `windows-latest`.
+
+## 14. Hallazgos de la revisión posterior a la migración (corregidos en v2.5.0)
+
+La revisión de una exportación real ya migrada y de sus CSV de origen detectó cuatro problemas
+de lógica que la v2.4.0 no cubría. Ninguno afecta a la integridad de los datos ya migrados; se
+corrigen para las siguientes ejecuciones:
+
+- **Objetos de sistema de Exchange no migrables**: el contenedor
+  `CN=Microsoft Exchange System Objects` no existe en el destino. Las cuentas de sistema
+  (`SystemMailbox{...}`), las cuentas de servicio `exch*`/`Exchange ...` y los grupos de Exchange
+  (heredados de 5.5/2003 o de 2007+) se exportaban y acababan como `Error` o como objetos sin
+  utilidad. La v2.5 los excluye en `Export-RemoteData` (`Test-RutaExchangeSistema`,
+  `Test-CuentaExchange`, `Test-GrupoExchange`).
+- **Cuentas `IUSR_*`/`IWAM_*` y grupo `IIS_WPG`**: cuentas anónimas y de proceso de IIS y su
+  grupo de trabajo solo tienen sentido en el servidor que hospeda IIS; se excluyen con
+  `Test-CuentaIIS` y `Test-GrupoIIS`.
+- **Grupos integrados como miembros con nombres localizados**: una membresía a `Domain Users`,
+  `Domain Computers` (u otro grupo predeterminado) no se puede resolver por nombre si el destino
+  está en otro idioma, y las cuentas de equipo se omitían antes de intentarlo. La v2.5 guarda
+  `MemberSid` en `5_Membresias.csv` y mapea el grupo integrado por su RID (`domain:RID` o
+  `builtin:RID`) con `Get-ADGroup -Identity <SID>` una sola vez por importación. Los grupos
+  migrados con el mismo nombre tienen prioridad sobre el mapeo integrado.
+- **CN duplicados en la OU destino**: dos contactos cuyo nombre saneado coincide, o un grupo o
+  usuario cuyo CN ya usa otro objeto de la misma OU, provocaban errores o duplicados
+  innecesarios. La v2.5 reserva cada CN creado o simulado en `$cnUsados` (clave `OU|CN`), busca
+  en destino con `Get-ADObject -Filter "Name -eq '...'"` sin restringir la clase y omite el
+  objeto con un mensaje para revisión manual si el CN está ocupado por otro objeto. Un contacto
+  existente solo se reutiliza si la clase es `contact`.
+
+Estado de la suite tras estos cambios: **143 pruebas Pester, 0 fallos**, PSScriptAnalyzer
+`-Severity Error` con 0 errores y 0 errores de parseo. **La v2.5.0 se probó de extremo a extremo
+el 21/12/2026 en un laboratorio aislado** (`origen.test` / `destino.test`, datos 100 % sintéticos):
+fase base con 13 OUs, 5 contactos, 10 grupos, 12 usuarios y 21 membresías (simulación 60
+`Simulado` + 1 `Omitido`, rollback 40/40, importación 60 `OK` + 1 `Omitido`, 0 `Error`) y fase
+enriquecida con `GG-Integrados` (2 grupos integrados resueltos por SID/RID), 2 contactos en
+colisión de CN, contenedor/OU de Exchange y grupos/cuentas señuelo de Exchange/IIS excluidos
+(extracción 13/7/11/12/23, simulación 64 `Simulado` + 2 `Omitido`, rollback 42/42, importación 64
+`OK` + 2 `Omitido`, 0 `Error`, 0 señuelos y 0 CN duplicados en destino). Límite: el mapeo
+`builtin:RID` solo se ejercitó con mocks, porque AD rechaza anidar un grupo `Builtin` en un grupo
+DomainLocal en el origen.

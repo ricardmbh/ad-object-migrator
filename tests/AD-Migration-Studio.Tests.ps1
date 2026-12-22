@@ -403,6 +403,40 @@ Describe 'Resolve-MembershipTarget' {
         $r = Resolve-TestMember -GroupSam 'gg-nuevo' -MemberSam 'usuario.uno'
         $r.Group | Should -Be 'gg-nuevo'
     }
+
+    It 'mapea un grupo integrado del dominio por su SID aunque el nombre destino este localizado' {
+        $r = Resolve-MembershipTarget -GroupSam 'gg-soporte' -MemberSam 'Domain Users' -MemberClass 'group' `
+            -MemberSid 'S-1-5-21-1-2-3-513' -UserMap $script:usuarios -GroupMap $script:grupos -ContactMap $script:contactos `
+            -BuiltinMap @{ 'domain:513' = 'Usuarios del dominio' } -OldDomainDN 'DC=origen,DC=local' -NewDomainDN 'DC=destino,DC=local' -Map $script:mapa
+        $r.Status | Should -Be 'OK'
+        $r.Target | Should -Be 'Usuarios del dominio'
+        $r.Object | Should -Be 'gg-soporte <- Usuarios del dominio'
+    }
+
+    It 'mapea un grupo integrado local por su SID' {
+        $r = Resolve-MembershipTarget -GroupSam 'gg-soporte' -MemberSam 'Administradores' -MemberClass 'group' `
+            -MemberSid 'S-1-5-32-544' -UserMap $script:usuarios -GroupMap $script:grupos -ContactMap $script:contactos `
+            -BuiltinMap @{ 'builtin:544' = 'Administradores' } -OldDomainDN 'DC=origen,DC=local' -NewDomainDN 'DC=destino,DC=local' -Map $script:mapa
+        $r.Status | Should -Be 'OK'
+        $r.Target | Should -Be 'Administradores'
+    }
+
+    It 'omite un grupo integrado si no se pudo resolver su equivalente en destino' {
+        $r = Resolve-MembershipTarget -GroupSam 'gg-soporte' -MemberSam 'Domain Computers' -MemberClass 'group' `
+            -MemberSid 'S-1-5-21-1-2-3-515' -UserMap $script:usuarios -GroupMap $script:grupos -ContactMap $script:contactos `
+            -BuiltinMap @{} -OldDomainDN 'DC=origen,DC=local' -NewDomainDN 'DC=destino,DC=local' -Map $script:mapa
+        $r.Status | Should -Be 'Omitido'
+        $r.Target | Should -BeNullOrEmpty
+        $r.Message | Should -Match 'no creado o excluido en origen'
+    }
+
+    It 'prefiere los mapas de usuarios y grupos sobre el mapeo de integrados' {
+        $r = Resolve-MembershipTarget -GroupSam 'gg-soporte' -MemberSam 'gd-anidado' -MemberClass 'group' `
+            -MemberSid 'S-1-5-21-1-2-3-513' -UserMap $script:usuarios -GroupMap $script:grupos -ContactMap $script:contactos `
+            -BuiltinMap @{ 'domain:513' = 'Usuarios del dominio' } -OldDomainDN 'DC=origen,DC=local' -NewDomainDN 'DC=destino,DC=local' -Map $script:mapa
+        $r.Status | Should -Be 'OK'
+        $r.Target | Should -Be 'gd-anidado-origen'
+    }
 }
 
 Describe 'Get-ResultSummary' {
@@ -456,6 +490,235 @@ Describe 'Test-GrupoPredeterminadoDominio' {
     It 'trata un SID vacio o nulo como no predeterminado' {
         Test-GrupoPredeterminadoDominio -Sid '' | Should -BeFalse
         Test-GrupoPredeterminadoDominio -Sid $null | Should -BeFalse
+    }
+}
+
+Describe 'Get-GrupoIntegradoKey' {
+    It 'reconocce los grupos integrados del dominio por su RID' {
+        foreach ($rid in 498,512,513,514,515,516,517,518,519,520,521,522,525,526,527,553,571,572) {
+            Get-GrupoIntegradoKey -Sid "S-1-5-21-111-222-333-$rid" | Should -Be "domain:$rid"
+        }
+    }
+
+    It 'reconoce los grupos integrados locales (Builtin) por su RID' {
+        Get-GrupoIntegradoKey -Sid 'S-1-5-32-544' | Should -Be 'builtin:544'
+        Get-GrupoIntegradoKey -Sid 'S-1-5-32-545' | Should -Be 'builtin:545'
+        Get-GrupoIntegradoKey -Sid 's-1-5-32-544' | Should -Be 'builtin:544'
+    }
+
+    It 'no confunde grupos normales ni usuarios con grupos integrados' {
+        Get-GrupoIntegradoKey -Sid 'S-1-5-21-111-222-333-1101' | Should -BeNullOrEmpty
+        Get-GrupoIntegradoKey -Sid 'S-1-5-21-111-222-333-4646' | Should -BeNullOrEmpty
+        Get-GrupoIntegradoKey -Sid 'S-1-5-21-111-222-333-513-extra' | Should -BeNullOrEmpty
+    }
+
+    It 'devuelve nulo con SID vacio o nulo' {
+        Get-GrupoIntegradoKey -Sid '' | Should -BeNullOrEmpty
+        Get-GrupoIntegradoKey -Sid $null | Should -BeNullOrEmpty
+        Get-GrupoIntegradoKey -Sid 'no-es-un-sid' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-RutaExchangeSistema' {
+    It 'detecta objetos dentro del contenedor de sistema de Exchange' {
+        Test-RutaExchangeSistema -DistinguishedName 'CN=SystemMailbox{abc},CN=Microsoft Exchange System Objects,DC=origen,DC=test' | Should -BeTrue
+        Test-RutaExchangeSistema -DistinguishedName 'CN=Microsoft Exchange System Objects,DC=origen,DC=test' | Should -BeTrue
+        Test-RutaExchangeSistema -DistinguishedName 'OU=Sub,CN=Microsoft Exchange System Objects,DC=origen,DC=test' | Should -BeTrue
+        Test-RutaExchangeSistema -DistinguishedName 'cn=microsoft exchange system objects,dc=origen,dc=test' | Should -BeTrue
+    }
+
+    It 'detecta objetos dentro de la OU de grupos de seguridad de Exchange' {
+        Test-RutaExchangeSistema -DistinguishedName 'CN=Exchange Servers,OU=Microsoft Exchange Security Groups,DC=origen,DC=test' | Should -BeTrue
+        Test-RutaExchangeSistema -DistinguishedName 'OU=Microsoft Exchange Security Groups,DC=origen,DC=test' | Should -BeTrue
+    }
+
+    It 'no confunde una OU de correo heredado ni otros objetos con Exchange' {
+        Test-RutaExchangeSistema -DistinguishedName 'OU=Correo heredado,DC=origen,DC=test' | Should -BeFalse
+        Test-RutaExchangeSistema -DistinguishedName 'CN=Contacto,OU=Sede,OU=Correo heredado,DC=origen,DC=test' | Should -BeFalse
+        Test-RutaExchangeSistema -DistinguishedName 'CN=Usuario,CN=Users,DC=origen,DC=test' | Should -BeFalse
+        Test-RutaExchangeSistema -DistinguishedName 'OU=Microsoft Exchange System Objects Copia,DC=origen,DC=test' | Should -BeFalse
+    }
+
+    It 'devuelve falso con un DN vacio o nulo' {
+        Test-RutaExchangeSistema -DistinguishedName '' | Should -BeFalse
+        Test-RutaExchangeSistema -DistinguishedName $null | Should -BeFalse
+    }
+}
+
+Describe 'Test-CuentaIIS' {
+    It 'detecta las cuentas anonimas y de proceso de IIS' {
+        foreach ($sam in 'IUSR_SITIO_WEB', 'IWAM_PROXY', 'iusr_aplicacion', 'iwam_aplicacion', 'IUSR', 'IWAM') {
+            Test-CuentaIIS -SamAccountName $sam | Should -BeTrue
+        }
+    }
+
+    It 'no confunde cuentas normales que solo empiezan parecido' {
+        Test-CuentaIIS -SamAccountName 'IUSRPROXY' | Should -BeFalse
+        Test-CuentaIIS -SamAccountName 'IWAMUSER' | Should -BeFalse
+        Test-CuentaIIS -SamAccountName 'usuario.uno' | Should -BeFalse
+        Test-CuentaIIS -SamAccountName 'MIWAM_PROXY' | Should -BeFalse
+    }
+
+    It 'devuelve falso con un SAM vacio o nulo' {
+        Test-CuentaIIS -SamAccountName '' | Should -BeFalse
+        Test-CuentaIIS -SamAccountName $null | Should -BeFalse
+    }
+}
+
+Describe 'Test-CuentaExchange' {
+    It 'detecta cuentas bajo el contenedor de sistema de Exchange aunque su nombre no lo diga' {
+        Test-CuentaExchange -SamAccountName '2D71CED3-710A-4A05-A' -Name 'SystemMailbox{2D71CED3-710A-4A05-A3C8}' `
+            -DisplayName 'SystemMailbox{2D71CED3-710A-4A05-A3C8}' `
+            -DistinguishedName 'CN=SystemMailbox{2D71CED3-710A-4A05-A3C8},CN=Microsoft Exchange System Objects,DC=origen,DC=test' | Should -BeTrue
+    }
+
+    It 'detecta cuentas de servicio y buzones de sistema de Exchange por nombre' {
+        Test-CuentaExchange -SamAccountName 'exchserviceacc' -Name 'Exchange Cuenta de Servicio' -DisplayName 'Exchange Cuenta de Servicio' -DistinguishedName 'CN=exchserviceacc,OU=Usuarios,DC=origen,DC=test' | Should -BeTrue
+        Test-CuentaExchange -SamAccountName 'service1' -Name 'Exchange Services' -DisplayName 'x' -DistinguishedName 'CN=service1,CN=Users,DC=origen,DC=test' | Should -BeTrue
+        Test-CuentaExchange -SamAccountName 'svc' -Name 'HealthMailbox1234' -DisplayName 'HealthMailbox1234' -DistinguishedName 'CN=svc,CN=Users,DC=origen,DC=test' | Should -BeTrue
+        Test-CuentaExchange -SamAccountName 'svc2' -Name 'DiscoverySearchMailbox{abc}' -DisplayName 'x' -DistinguishedName 'CN=svc2,CN=Users,DC=origen,DC=test' | Should -BeTrue
+    }
+
+    It 'no confunde cuentas humanas ni objetos de una OU de correo heredado' {
+        Test-CuentaExchange -SamAccountName 'usuario.uno' -Name 'Usuario Uno' -DisplayName 'Usuario Uno' -DistinguishedName 'CN=Usuario Uno,OU=Soporte,DC=origen,DC=test' | Should -BeFalse
+        Test-CuentaExchange -SamAccountName 'exalumno' -Name 'Exalumno' -DisplayName 'Exalumno' -DistinguishedName 'CN=Exalumno,DC=origen,DC=test' | Should -BeFalse
+        Test-CuentaExchange -SamAccountName 'contacto1' -Name 'Contacto' -DisplayName 'Contacto' -DistinguishedName 'CN=Contacto,OU=Correo heredado,DC=origen,DC=test' | Should -BeFalse
+    }
+
+    It 'devuelve falso con todos los datos vacios' {
+        Test-CuentaExchange -SamAccountName '' -Name '' -DisplayName '' -DistinguishedName '' | Should -BeFalse
+    }
+}
+
+Describe 'Test-GrupoExchange' {
+    It 'detecta los grupos de seguridad estandar de Exchange por nombre o SAM' {
+        foreach ($nombre in 'Exchange Domain Servers', 'Exchange Enterprise Servers', 'Exchange Services',
+                           'Exchange Install Domain Servers', 'Exchange Servers', 'Exchange Trusted Subsystem',
+                           'Exchange Windows Permissions', 'Exchange Organization Administrators') {
+            Test-GrupoExchange -Name $nombre -SamAccountName $nombre | Should -BeTrue
+        }
+        Test-GrupoExchange -Name 'x' -SamAccountName 'Exchange Domain Serv' | Should -BeTrue
+        Test-GrupoExchange -Name 'exchange enterprise servers' -SamAccountName '' | Should -BeTrue
+    }
+
+    It 'no confunde grupos normales con grupos de Exchange' {
+        Test-GrupoExchange -Name 'GG-Soporte' -SamAccountName 'gg-soporte' | Should -BeFalse
+        Test-GrupoExchange -Name 'IIS_WPG' -SamAccountName 'IIS_WPG' | Should -BeFalse
+        Test-GrupoExchange -Name 'ExchangeMigradores' -SamAccountName 'exchangemigradores' | Should -BeFalse
+    }
+
+    It 'devuelve falso con nombres vacios o nulos' {
+        Test-GrupoExchange -Name '' -SamAccountName '' | Should -BeFalse
+        Test-GrupoExchange -Name $null -SamAccountName $null | Should -BeFalse
+    }
+
+    It 'solo acepta el SAM truncado a 20 caracteres si es prefijo exacto de la lista' {
+        Test-GrupoExchange -Name 'x' -SamAccountName 'Exchange Install Dom' | Should -BeTrue
+        Test-GrupoExchange -Name 'x' -SamAccountName 'Exchange Serv' | Should -BeFalse
+        Test-GrupoExchange -Name 'x' -SamAccountName 'Exchange Serversxxxx' | Should -BeFalse
+    }
+}
+
+Describe 'Test-GrupoIIS' {
+    It 'detecta el grupo de trabajo de IIS 6 por nombre o SAM' {
+        Test-GrupoIIS -Name 'IIS_WPG' -SamAccountName 'IIS_WPG' | Should -BeTrue
+        Test-GrupoIIS -Name 'iis_wpg' -SamAccountName '' | Should -BeTrue
+        Test-GrupoIIS -Name '' -SamAccountName ' iis_wpg ' | Should -BeTrue
+    }
+
+    It 'no confunde grupos de IIS 7 ni nombres parecidos' {
+        Test-GrupoIIS -Name 'IIS_IUSRS' -SamAccountName 'IIS_IUSRS' | Should -BeFalse
+        Test-GrupoIIS -Name 'IIS_WPG2' -SamAccountName 'IIS_WPG2' | Should -BeFalse
+        Test-GrupoIIS -Name 'GG-Soporte' -SamAccountName 'gg-soporte' | Should -BeFalse
+    }
+
+    It 'devuelve falso con nombres vacios o nulos' {
+        Test-GrupoIIS -Name '' -SamAccountName '' | Should -BeFalse
+        Test-GrupoIIS -Name $null -SamAccountName $null | Should -BeFalse
+    }
+}
+
+Describe 'Resolve-GrupoIntegradoDestino' {
+    BeforeEach {
+        $script:TargetDomainPrevio = $script:TargetDomain
+        $script:TargetDomain = [pscustomobject]@{ DomainSID = 'S-1-5-21-9-8-7' }
+    }
+
+    AfterEach {
+        $script:TargetDomain = $script:TargetDomainPrevio
+    }
+
+    It 'resuelve un grupo integrado local consultando su SID' {
+        Mock Get-ADGroup {
+            param($Filter, $Identity, $Server, $Credential, $Properties)
+            if ($Identity -eq 'S-1-5-32-544') {
+                return [pscustomobject]@{ SamAccountName = 'Administradores'; DistinguishedName = 'CN=Administradores,CN=Builtin,DC=destino,DC=local' }
+            }
+            return $null
+        }
+
+        Resolve-GrupoIntegradoDestino -Key 'builtin:544' | Should -Be 'Administradores'
+        Should -Invoke Get-ADGroup -Times 1 -Exactly -ParameterFilter { $Identity -eq 'S-1-5-32-544' }
+    }
+
+    It 'resuelve un grupo integrado del dominio con el SID del dominio destino' {
+        Mock Get-ADGroup {
+            param($Filter, $Identity, $Server, $Credential, $Properties)
+            if ($Identity -eq 'S-1-5-21-9-8-7-513') {
+                return [pscustomobject]@{ SamAccountName = 'Usuarios del dominio' }
+            }
+            return $null
+        }
+
+        Resolve-GrupoIntegradoDestino -Key 'domain:513' | Should -Be 'Usuarios del dominio'
+        Should -Invoke Get-ADGroup -Times 1 -Exactly -ParameterFilter { $Identity -eq 'S-1-5-21-9-8-7-513' }
+    }
+
+    It 'devuelve el DN si el grupo encontrado no trae SamAccountName' {
+        Mock Get-ADGroup {
+            param($Filter, $Identity, $Server, $Credential, $Properties)
+            return [pscustomobject]@{ SamAccountName = ''; DistinguishedName = 'CN=Equipos del dominio,CN=Users,DC=destino,DC=local' }
+        }
+
+        Resolve-GrupoIntegradoDestino -Key 'domain:515' | Should -Be 'CN=Equipos del dominio,CN=Users,DC=destino,DC=local'
+    }
+
+    It 'consulta Get-ADDomain si el SID del dominio destino no esta en memoria' {
+        $script:TargetDomain = $null
+        Mock Get-ADDomain { [pscustomobject]@{ DomainSID = 'S-1-5-21-4-5-6' } }
+        Mock Get-ADGroup {
+            param($Filter, $Identity, $Server, $Credential, $Properties)
+            if ($Identity -eq 'S-1-5-21-4-5-6-515') {
+                return [pscustomobject]@{ SamAccountName = 'Equipos del dominio' }
+            }
+            return $null
+        }
+
+        Resolve-GrupoIntegradoDestino -Key 'domain:515' | Should -Be 'Equipos del dominio'
+        Should -Invoke Get-ADDomain -Times 1 -Exactly
+    }
+
+    It 'devuelve nulo si el grupo no existe, la clave es invalida o falta el SID del dominio' {
+        Mock Get-ADGroup { throw 'No se encuentra el objeto' }
+        $script:TargetDomain = [pscustomobject]@{ DomainSID = 'S-1-5-21-9-8-7' }
+        Resolve-GrupoIntegradoDestino -Key 'domain:513' | Should -BeNullOrEmpty
+        Resolve-GrupoIntegradoDestino -Key 'otro:513' | Should -BeNullOrEmpty
+        Resolve-GrupoIntegradoDestino -Key '' | Should -BeNullOrEmpty
+
+        $script:TargetDomain = $null
+        Mock Get-ADDomain { $null }
+        Resolve-GrupoIntegradoDestino -Key 'domain:513' | Should -BeNullOrEmpty
+    }
+
+    It 'no consulta Get-ADGroup para una clave invalida ni cuando falta el SID del dominio' {
+        Mock Get-ADGroup { [pscustomobject]@{ SamAccountName = 'no deberia usarse' } }
+        Resolve-GrupoIntegradoDestino -Key 'otro:513' | Should -BeNullOrEmpty
+        Resolve-GrupoIntegradoDestino -Key '' | Should -BeNullOrEmpty
+
+        $script:TargetDomain = $null
+        Mock Get-ADDomain { $null }
+        Resolve-GrupoIntegradoDestino -Key 'domain:513' | Should -BeNullOrEmpty
+        Should -Invoke Get-ADGroup -Times 0 -Exactly
     }
 }
 
@@ -538,7 +801,8 @@ Describe 'El script se puede cargar sin dominio' {
         foreach ($nombre in 'Convert-DomainText','Convert-SafeSamAccountName','Convert-SafeCommonName',
                            'Convert-DistinguishedPath','Resolve-PasswordRequirements','Test-InitialPassword',
                            'Resolve-MembershipTarget','Get-ResultSummary','Test-GrupoPredeterminadoDominio',
-                           'Test-OUEnSimulacion') {
+                           'Test-OUEnSimulacion','Get-GrupoIntegradoKey','Test-RutaExchangeSistema',
+                           'Test-CuentaIIS','Test-CuentaExchange','Test-GrupoExchange','Test-GrupoIIS','Resolve-GrupoIntegradoDestino') {
             Get-Command $nombre -CommandType Function -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
         }
     }
@@ -556,7 +820,7 @@ Describe 'El script se puede cargar sin dominio' {
 
     It 'declara la version en una unica variable con formato semantico' {
         $script:StudioVersion | Should -Match '^\d+\.\d+\.\d+$'
-        $script:StudioVersion | Should -Be '2.4.0'
+        $script:StudioVersion | Should -Be '2.5.0'
     }
 
     It 'no repite la version escrita a mano en la cabecera' {
@@ -934,6 +1198,276 @@ Describe 'Import-LocalData (simulacion, transcript y rollback)' {
         $script:AdCalls.NewContact.Count | Should -Be 1
         $script:AdCalls.NewContact[0] | Should -Be 'Proveedor Ejemplo S.A.|OU=Perez\, Juan,DC=destino,DC=local'
     }
+
+    It 'mapea por RID los grupos integrados a su nombre localizado en destino' {
+        $script:TargetDomain = [pscustomobject]@{ DomainSID = 'S-1-5-21-9-8-7' }
+        try {
+            Mock Get-ADGroup {
+                param($Filter, $Identity, $Server, $Credential, $Properties)
+                if ($Identity -eq 'S-1-5-21-9-8-7-513') { return [pscustomobject]@{ SamAccountName = 'Usuarios del dominio' } }
+                if ($Identity -eq 'S-1-5-32-544') { return [pscustomobject]@{ SamAccountName = 'Administradores' } }
+                return $null
+            }
+            $dir = New-CachePrueba -Nombre 'cache-integrados' -Contenido @{
+                '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+                '2_Contactos.csv' = '"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"'
+                '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"GG-Soporte","gg-soporte","Global","Security","Equipo","","OU=Empresa,DC=destino,DC=local"
+'@
+                '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+                '5_Membresias.csv' = @'
+"GroupSam","MemberSam","MemberClass","MemberDistinguishedName","MemberSid"
+"gg-soporte","Domain Users","group","CN=Domain Users,CN=Users,DC=origen,DC=local","S-1-5-21-1-2-3-513"
+"gg-soporte","Administradores","group","CN=Administradores,CN=Builtin,DC=origen,DC=local","S-1-5-32-544"
+'@
+            }
+
+            Import-LocalData -CacheDir $dir
+
+            $script:AdCalls.NewGroup.Count | Should -Be 1
+            $script:AdCalls.AddMember.Count | Should -Be 2
+            $script:AdCalls.AddMember | Should -Contain 'gg-soporte|Usuarios del dominio'
+            $script:AdCalls.AddMember | Should -Contain 'gg-soporte|Administradores'
+            Should -Invoke Get-ADGroup -Times 2 -Exactly -ParameterFilter { $Identity }
+            $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+            $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+            @($filas | Where-Object { $_.Type -eq 'Membresia' -and $_.Status -eq 'OK' }).Count | Should -Be 2
+            @($filas | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
+        } finally {
+            $script:TargetDomain = $null
+        }
+    }
+
+    It 'omite sin error una membresia de grupo integrado que no se resuelve en destino' {
+        $dir = New-CachePrueba -Nombre 'cache-integrado-sin-destino' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = '"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"'
+            '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"GG-Soporte","gg-soporte","Global","Security","Equipo","","OU=Empresa,DC=destino,DC=local"
+'@
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = @'
+"GroupSam","MemberSam","MemberClass","MemberDistinguishedName","MemberSid"
+"gg-soporte","Domain Computers","group","CN=Domain Computers,CN=Users,DC=origen,DC=local","S-1-5-21-1-2-3-515"
+"gg-soporte","IUSR_SITIO_WEB","user","CN=IUSR_SITIO_WEB,CN=Users,DC=origen,DC=local",""
+'@
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.AddMember.Count | Should -Be 0
+        @($script:AdCalls.NewGroup | Where-Object { $_ -eq 'gg-soporte' }).Count | Should -Be 1
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $membresias = @($filas | Where-Object { $_.Type -eq 'Membresia' })
+        $membresias.Count | Should -Be 2
+        @($membresias | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
+        @($membresias | Where-Object { $_.Status -eq 'Omitido' }).Count | Should -Be 2
+        ($membresias | Where-Object { $_.Object -like '*Domain Computers*' }).Message | Should -Match 'no creado o excluido en origen'
+        ($membresias | Where-Object { $_.Object -like '*IUSR_SITIO_WEB*' }).Message | Should -Match 'no creado o excluido en origen'
+    }
+
+    It 'omite el segundo contacto con el mismo CN saneado en la misma OU' {
+        $dir = New-CachePrueba -Nombre 'cache-cn-contactos' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = @'
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Soporte, Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+"Soporte Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '3_Grupos.csv' = '"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"'
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewContact.Count | Should -Be 1
+        $script:AdCalls.NewContact[0] | Should -Be 'Soporte Externo|OU=Empresa,DC=destino,DC=local'
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $contactos = @($filas | Where-Object { $_.Type -eq 'Contacto' })
+        $contactos.Count | Should -Be 2
+        @($contactos | Where-Object { $_.Status -eq 'OK' }).Count | Should -Be 1
+        $omitido = @($contactos | Where-Object { $_.Status -eq 'Omitido' })[0]
+        $omitido.Message | Should -Match 'ya reservado por otro objeto de esta importacion'
+        @($filas | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
+    }
+
+    It 'omite un contacto si su CN ya lo usa otro objeto en la OU destino' {
+        Mock Get-ADObject {
+            param($Filter, $SearchBase)
+            if ($Filter -match "Name -eq 'Soporte Externo'" -and $SearchBase -eq 'OU=Empresa,DC=destino,DC=local') {
+                return [pscustomobject]@{
+                    Name = 'Soporte Externo'; ObjectClass = 'user'
+                    DistinguishedName = 'CN=Soporte Externo,OU=Empresa,DC=destino,DC=local'
+                }
+            }
+            return $null
+        }
+        $dir = New-CachePrueba -Nombre 'cache-cn-ocupado-contacto' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = @'
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Soporte Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '3_Grupos.csv' = '"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"'
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewContact.Count | Should -Be 0
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $contacto = @($filas | Where-Object { $_.Type -eq 'Contacto' })[0]
+        $contacto.Status | Should -Be 'Omitido'
+        $contacto.Message | Should -Match 'no corresponde a este contacto'
+    }
+
+    It 'omite un grupo cuyo CN ya usa un contacto creado en la misma importacion' {
+        $dir = New-CachePrueba -Nombre 'cache-cn-contacto-grupo' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = @'
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Soporte, Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"Soporte Externo","gg-soporte","Global","Security","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewContact.Count | Should -Be 1
+        $script:AdCalls.NewGroup.Count | Should -Be 0
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $grupo = @($filas | Where-Object { $_.Type -eq 'Grupo' })[0]
+        $grupo.Status | Should -Be 'Omitido'
+        $grupo.Message | Should -Match 'ya reservado por otro objeto de esta importacion'
+    }
+
+    It 'omite un usuario cuyo CN ya usa un grupo creado en la misma importacion' {
+        $dir = New-CachePrueba -Nombre 'cache-cn-grupo-usuario' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = '"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"'
+            '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"Soporte Externo","gg-soporte","Global","Security","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '4_Usuarios.csv' = @'
+"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"
+"Soporte Externo","Soporte Externo","","","usuario.uno","","","","","","True","OU=Empresa,DC=destino,DC=local"
+'@
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewGroup.Count | Should -Be 1
+        $script:AdCalls.NewUser.Count | Should -Be 0
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $usuario = @($filas | Where-Object { $_.Type -eq 'Usuario' })[0]
+        $usuario.Status | Should -Be 'Omitido'
+        $usuario.Message | Should -Match 'ya reservado por otro objeto de esta importacion'
+    }
+
+    It 'omite grupo y usuario si su CN ya existe en la OU destino y no corresponde a su objeto' {
+        Mock Get-ADObject {
+            param($Filter, $SearchBase)
+            if ($Filter -match "Name -eq 'Grupo Ocupado'") {
+                return [pscustomobject]@{ Name = 'Grupo Ocupado'; ObjectClass = 'user'; DistinguishedName = 'CN=Grupo Ocupado,OU=Empresa,DC=destino,DC=local' }
+            }
+            if ($Filter -match "Name -eq 'Usuario Ocupado'") {
+                return [pscustomobject]@{ Name = 'Usuario Ocupado'; ObjectClass = 'group'; DistinguishedName = 'CN=Usuario Ocupado,OU=Empresa,DC=destino,DC=local' }
+            }
+            return $null
+        }
+        $dir = New-CachePrueba -Nombre 'cache-cn-ocupado-otros' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = '"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"'
+            '3_Grupos.csv' = @'
+"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"
+"Grupo Ocupado","gg-ocupado","Global","Security","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '4_Usuarios.csv' = @'
+"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"
+"Usuario Ocupado","Usuario Ocupado","","","usuario.ocupado","","","","","","True","OU=Empresa,DC=destino,DC=local"
+'@
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir
+
+        $script:AdCalls.NewGroup.Count | Should -Be 0
+        $script:AdCalls.NewUser.Count | Should -Be 0
+        $informe = Get-ChildItem -Path $dir -Filter 'resultado_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $grupo = @($filas | Where-Object { $_.Type -eq 'Grupo' })[0]
+        $grupo.Status | Should -Be 'Omitido'
+        $grupo.Message | Should -Match 'no corresponde a este grupo'
+        $usuario = @($filas | Where-Object { $_.Type -eq 'Usuario' })[0]
+        $usuario.Status | Should -Be 'Omitido'
+        $usuario.Message | Should -Match 'no corresponde a este sAMAccountName'
+        @($filas | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
+    }
+
+    It 'en -WhatIf registra el CN duplicado como Omitido y no como Error' {
+        Mock Get-ADObject { param($Filter, $SearchBase) throw 'No se encuentra el objeto de directorio' }
+        $dir = New-CachePrueba -Nombre 'cache-cn-whatif' -Contenido @{
+            '1_OUs.csv' = @'
+"Name","DistinguishedName"
+"Empresa","OU=Empresa,DC=destino,DC=local"
+'@
+            '2_Contactos.csv' = @'
+"Name","DisplayName","GivenName","Surname","Mail","Description","TargetOU"
+"Soporte, Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+"Soporte Externo","Soporte Externo","","","","","OU=Empresa,DC=destino,DC=local"
+'@
+            '3_Grupos.csv' = '"Name","SamAccountName","GroupScope","GroupCategory","Description","Mail","TargetOU"'
+            '4_Usuarios.csv' = '"Name","DisplayName","GivenName","Surname","SamAccountName","Mail","Department","Title","Description","OfficePhone","Enabled","TargetOU"'
+            '5_Membresias.csv' = '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName"'
+        }
+
+        Import-LocalData -CacheDir $dir -WhatIf
+
+        $script:AdCalls.NewContact.Count | Should -Be 0
+        $informe = Get-ChildItem -Path $dir -Filter 'simulacion_*.csv' | Select-Object -First 1
+        $filas = @(Import-Csv -Path $informe.FullName -Encoding UTF8)
+        $contactos = @($filas | Where-Object { $_.Type -eq 'Contacto' })
+        @($contactos | Where-Object { $_.Status -eq 'Simulado' }).Count | Should -Be 1
+        @($contactos | Where-Object { $_.Status -eq 'Omitido' }).Count | Should -Be 1
+        @($filas | Where-Object { $_.Status -eq 'Error' }).Count | Should -Be 0
+    }
 }
 
 Describe 'Export-RemoteData' {
@@ -987,10 +1521,12 @@ Describe 'Export-RemoteData' {
             'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test' = [pscustomobject]@{
                 SamAccountName = 'usuario.uno'; ObjectClass = 'user'
                 DistinguishedName = 'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test'
+                ObjectSid = 'S-1-5-21-1-2-3-1101'
             }
             'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test' = [pscustomobject]@{
                 SamAccountName = $null; ObjectClass = 'contact'
                 DistinguishedName = 'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test'
+                ObjectSid = $null
             }
         }
 
@@ -1029,6 +1565,9 @@ Describe 'Export-RemoteData' {
         $contacto[0].GroupSam | Should -Be 'dl-avisos'
         $contacto[0].MemberDistinguishedName | Should -Be 'CN=Soporte Externo,OU=Contactos,OU=Empresa,DC=origen,DC=test'
         @($filas | Where-Object { $_.GroupSam -eq 'dl-avisos' -and $_.MemberClass -eq 'user' }).Count | Should -Be 1
+        $usuario = @($filas | Where-Object { $_.MemberClass -eq 'user' })[0]
+        $usuario.MemberSid | Should -Be 'S-1-5-21-1-2-3-1101'
+        $contacto[0].MemberSid | Should -BeNullOrEmpty
         Should -Invoke Get-ADGroupMember -Times 0 -Exactly
     }
 
@@ -1056,5 +1595,171 @@ Describe 'Export-RemoteData' {
         $ous = @(Import-Csv -Path (Join-Path $script:CacheDir '1_OUs.csv') -Encoding UTF8)
         $ous.Count | Should -Be 1
         $ous[0].Name | Should -Be 'Empresa'
+    }
+
+    It 'guarda el MemberSid de un grupo integrado que es miembro' {
+        $script:GrupoConIntegrado = [pscustomobject]@{
+            Name = 'GG-Soporte'; SamAccountName = 'gg-soporte'; GroupScope = 'Global'; GroupCategory = 'Security'
+            Description = @('Soporte'); Mail = ''
+            DistinguishedName = 'CN=GG-Soporte,OU=Grupos,OU=Empresa,DC=origen,DC=test'
+            IsCriticalSystemObject = $false
+            SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1101' }
+            Member = @('CN=Domain Users,CN=Users,DC=origen,DC=test')
+        }
+        Mock Get-ADGroup { return @($script:GrupoConIntegrado) }
+        Mock Get-ADObject {
+            param($Filter, $Identity, $SearchBase, $Properties, $Server, $Credential)
+            if ($Identity -eq 'CN=Domain Users,CN=Users,DC=origen,DC=test') {
+                return [pscustomobject]@{
+                    SamAccountName = 'Domain Users'; ObjectClass = 'group'
+                    DistinguishedName = 'CN=Domain Users,CN=Users,DC=origen,DC=test'
+                    ObjectSid = 'S-1-5-21-1-2-3-513'
+                }
+            }
+            if ($Filter -match 'contact') { return @() }
+            return $null
+        }
+
+        Export-RemoteData
+
+        $filas = @(Import-Csv -Path (Join-Path $script:CacheDir '5_Membresias.csv') -Encoding UTF8)
+        $filas.Count | Should -Be 1
+        $filas[0].MemberSam | Should -Be 'Domain Users'
+        $filas[0].MemberClass | Should -Be 'group'
+        $filas[0].MemberSid | Should -Be 'S-1-5-21-1-2-3-513'
+    }
+
+    It 'escribe la cabecera de membresias con MemberSid aunque no haya membresias' {
+        Mock Get-ADGroup {
+            return @([pscustomobject]@{
+                Name = 'Administradores de empresas'; SamAccountName = 'Administradores de empresas'
+                GroupScope = 'Universal'; GroupCategory = 'Security'; Description = @(); Mail = ''
+                DistinguishedName = 'CN=Administradores de empresas,CN=Users,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-519' }
+                Member = @()
+            })
+        }
+
+        Export-RemoteData
+
+        $linea = Get-Content -Path (Join-Path $script:CacheDir '5_Membresias.csv') -Encoding UTF8 -TotalCount 1
+        $linea | Should -Be '"GroupSam","MemberSam","MemberClass","MemberDistinguishedName","MemberSid"'
+    }
+
+    It 'excluye de la extraccion los objetos de sistema de Exchange y las cuentas IIS' {
+        Mock Get-ADOrganizationalUnit {
+            return @(
+                [pscustomobject]@{ Name = 'Empresa'; DistinguishedName = 'OU=Empresa,DC=origen,DC=test' },
+                [pscustomobject]@{ Name = 'Correo heredado'; DistinguishedName = 'OU=Correo heredado,DC=origen,DC=test' },
+                [pscustomobject]@{ Name = 'Sistema'; DistinguishedName = 'OU=Sistema,CN=Microsoft Exchange System Objects,DC=origen,DC=test' },
+                [pscustomobject]@{ Name = 'Microsoft Exchange Security Groups'; DistinguishedName = 'OU=Microsoft Exchange Security Groups,DC=origen,DC=test' },
+                [pscustomobject]@{ Name = 'Domain Controllers'; DistinguishedName = 'OU=Domain Controllers,DC=origen,DC=test' }
+            )
+        }
+        Mock Get-ADObject {
+            param($Filter, $Identity, $SearchBase, $Properties, $Server, $Credential)
+            if ($Identity) { return $script:MiembrosPorDn[[string]$Identity] }
+            if ($Filter -match 'contact') {
+                return @(
+                    $script:ContactoComa,
+                    [pscustomobject]@{
+                        Name = 'Contacto Sistema'; DisplayName = 'Contacto Sistema'; GivenName = ''; Sn = ''; Mail = ''; Description = @()
+                        DistinguishedName = 'CN=Contacto Sistema,CN=Microsoft Exchange System Objects,DC=origen,DC=test'
+                        ObjectClass = 'contact'
+                    }
+                )
+            }
+            return $null
+        }
+        $script:GruposExtraExchange = @(
+            [pscustomobject]@{
+                Name = 'Exchange Domain Servers'; SamAccountName = 'Exchange Domain Serv'; GroupScope = 'Global'; GroupCategory = 'Security'
+                Description = @(); Mail = ''
+                DistinguishedName = 'CN=Exchange Domain Servers,CN=Users,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1201' }
+                Member = @('CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test')
+            },
+            [pscustomobject]@{
+                Name = 'Grupo Sistema'; SamAccountName = 'grupo-sistema'; GroupScope = 'Global'; GroupCategory = 'Security'
+                Description = @(); Mail = ''
+                DistinguishedName = 'CN=Grupo Sistema,CN=Microsoft Exchange System Objects,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1202' }
+                Member = @('CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test')
+            },
+            [pscustomobject]@{
+                Name = 'IIS_WPG'; SamAccountName = 'IIS_WPG'; GroupScope = 'DomainLocal'; GroupCategory = 'Security'
+                Description = @('IIS Worker Process Group'); Mail = ''
+                DistinguishedName = 'CN=IIS_WPG,CN=Users,DC=origen,DC=test'
+                IsCriticalSystemObject = $false
+                SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1203' }
+                Member = @('CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test')
+            }
+        )
+        Mock Get-ADGroup { return @($script:GruposExport + $script:GruposExtraExchange) }
+        Mock Get-ADUser {
+            return @(
+                [pscustomobject]@{
+                    Name = 'Usuario Uno'; DisplayName = 'Usuario Uno'; GivenName = 'Usuario'; Surname = 'Uno'
+                    SamAccountName = 'usuario.uno'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                    telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                    SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1101' }
+                    DistinguishedName = 'CN=Usuario Uno,OU=Soporte,OU=Usuarios,OU=Empresa,DC=origen,DC=test'
+                },
+                [pscustomobject]@{
+                    Name = 'IUSR_SITIO_WEB'; DisplayName = 'Internet Guest Account'; GivenName = ''; Surname = ''
+                    SamAccountName = 'IUSR_SITIO_WEB'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                    telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                    SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1301' }
+                    DistinguishedName = 'CN=IUSR_SITIO_WEB,CN=Users,DC=origen,DC=test'
+                },
+                [pscustomobject]@{
+                    Name = 'IWAM_PROXY'; DisplayName = 'Launch IIS Process Account'; GivenName = ''; Surname = ''
+                    SamAccountName = 'IWAM_PROXY'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                    telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                    SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1302' }
+                    DistinguishedName = 'CN=IWAM_PROXY,CN=Users,DC=origen,DC=test'
+                },
+                [pscustomobject]@{
+                    Name = 'exchserviceacc'; DisplayName = 'Exchange Cuenta de Servicio'; GivenName = ''; Surname = ''
+                    SamAccountName = 'exchserviceacc'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                    telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                    SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1303' }
+                    DistinguishedName = 'CN=exchserviceacc,OU=Usuarios,DC=origen,DC=test'
+                },
+                [pscustomobject]@{
+                    Name = 'SystemMailbox{abc}'; DisplayName = 'SystemMailbox{abc}'; GivenName = ''; Surname = ''
+                    SamAccountName = 'A1B2C3'; Mail = ''; Department = ''; Title = ''; Description = @('')
+                    telephoneNumber = ''; Enabled = $true; IsCriticalSystemObject = $false
+                    SID = [pscustomobject]@{ Value = 'S-1-5-21-1-2-3-1304' }
+                    DistinguishedName = 'CN=SystemMailbox{abc},OU=Sistema,CN=Microsoft Exchange System Objects,DC=origen,DC=test'
+                }
+            )
+        }
+
+        Export-RemoteData
+
+        $ous = @(Import-Csv -Path (Join-Path $script:CacheDir '1_OUs.csv') -Encoding UTF8)
+        $ous.Count | Should -Be 2
+        @($ous | Where-Object { $_.DistinguishedName -match 'Microsoft Exchange' }).Count | Should -Be 0
+        @($ous | Where-Object { $_.Name -eq 'Correo heredado' }).Count | Should -Be 1
+
+        $contactos = @(Import-Csv -Path (Join-Path $script:CacheDir '2_Contactos.csv') -Encoding UTF8)
+        $contactos.Count | Should -Be 1
+        @($contactos | Where-Object { $_.Name -eq 'Contacto Sistema' }).Count | Should -Be 0
+
+        $grupos = @(Import-Csv -Path (Join-Path $script:CacheDir '3_Grupos.csv') -Encoding UTF8)
+        $grupos.Count | Should -Be 2
+        @($grupos | Where-Object { $_.Name -match '^Exchange|Sistema|^IIS_WPG$' }).Count | Should -Be 0
+
+        $usuarios = @(Import-Csv -Path (Join-Path $script:CacheDir '4_Usuarios.csv') -Encoding UTF8)
+        $usuarios.Count | Should -Be 1
+        $usuarios[0].SamAccountName | Should -Be 'usuario.uno'
+        @($usuarios | Where-Object { $_.SamAccountName -match '^(IUSR|IWAM)' -or $_.Name -match 'Exchange|SystemMailbox' }).Count | Should -Be 0
+
+        $membresias = @(Import-Csv -Path (Join-Path $script:CacheDir '5_Membresias.csv') -Encoding UTF8)
+        @($membresias | Where-Object { $_.GroupSam -match '^Exchange|grupo-sistema|^IIS_WPG$' }).Count | Should -Be 0
     }
 }

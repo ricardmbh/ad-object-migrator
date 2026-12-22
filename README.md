@@ -6,10 +6,10 @@
 
 > English summary: a PowerShell tool that exports OUs, contacts, users, security/distribution groups and group memberships from a source AD forest, then recreates them in a target forest through an interactive console menu. Accounts get an administrator-defined initial password with change-at-next-logon enforced.
 
-- **Versión:** 2.4.0 (menú interactivo de consola)
-- **Estado:** funcional; versiones anteriores se usaron en una migración real entre bosques distintos. La v2.4.0 se validó de extremo a extremo en un laboratorio aislado con dos bosques sintéticos (`origen.test` / `destino.test`), sin datos reales
-- **Escala probada:** cientos de unidades organizativas y grupos, miles de contactos y más de mil membresías
-- **Pruebas:** 100 pruebas Pester sobre la lógica pura, la importación simulada y la extracción con mocks, sin dominio ni módulo `ActiveDirectory`
+- **Versión:** 2.5.0 (menú interactivo de consola)
+- **Estado:** funcional; versiones anteriores se usaron en una migración real entre bosques distintos. La v2.5.0 se probó de extremo a extremo el 21/12/2026 en un laboratorio aislado con dos bosques sintéticos (`origen.test` / `destino.test`), sin datos reales, incluida una fase con casos sintéticos nuevos (grupos integrados por SID, colisión de CN entre contactos y señuelos de Exchange/IIS)
+- **Escala del laboratorio sintético:** 13 unidades organizativas, entre 5 y 7 contactos, 10-11 grupos, 12 usuarios y 21-23 membresías según la fase
+- **Pruebas:** 143 pruebas Pester sobre la lógica pura, la importación simulada y la extracción con mocks, sin dominio ni módulo `ActiveDirectory`
 - **Autor:** Ricard Miguel Barzaga Herrera
 - **Licencia:** MIT
 
@@ -31,7 +31,9 @@
    - Aplica una **contraseña inicial** definida por el administrador con **cambio obligatorio en el próximo inicio de sesión**
    - Restaura las membresías, incluidas las de contactos (leyendo el atributo `Member` del grupo) y grupos anidados
    - Admite **simulación** con `-WhatIf`, guarda un **transcript** de la sesión y **revierte** los objetos creados si la importación se aborta
-3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy`, cuentas integradas conocidas y grupos predeterminados del dominio (por el RID de su SID, incluidos los de `CN=Users`).
+3. **Filtra** lo que no debe migrarse: controladores de dominio, `CN=Builtin`, objetos críticos del sistema, SIDs `-500`, `-501`, `-502`, `DnsAdmins`, `DnsUpdateProxy`, cuentas integradas conocidas y grupos predeterminados del dominio (por el RID de su SID, incluidos los de `CN=Users`). Desde la v2.5.0 también excluye los objetos de sistema de Exchange (`CN=Microsoft Exchange System Objects`, `OU=Microsoft Exchange Security Groups`), los grupos de Exchange estándar, `IIS_WPG` y las cuentas IIS/Exchange (`IUSR_*`, `IWAM_*`, `exchserviceacc`, `SystemMailbox*`, `HealthMailbox*`).
+4. **Resuelve por SID los grupos integrados** que aparecen como miembros (dominio o `Builtin`): en el destino se buscan con su SID real (`Get-ADGroup -Identity S-1-5-...`), así que da igual el idioma del servidor y que el nombre visible esté localizado (`Usuarios del dominio`, `Administradores`, etc.).
+5. **Evita CN duplicados** entre contactos, grupos y usuarios dentro de una misma OU destino: si dos objetos de la importación producirían el mismo CN, o el CN ya lo ocupa otro objeto que no corresponde, el segundo se registra como `Omitido` con el motivo.
 
 ## Demo
 
@@ -188,7 +190,7 @@ La caché se guarda en `C:\AD_Migration_Cache`:
 | `2_Contactos.csv` | Name, DisplayName, GivenName, Surname, Mail, Description, TargetOU |
 | `3_Grupos.csv` | Name, SamAccountName, GroupScope, GroupCategory, Description, Mail, TargetOU |
 | `4_Usuarios.csv` | Name, DisplayName, GivenName, Surname, SamAccountName, Mail, Department, Title, Description, OfficePhone, Enabled, TargetOU |
-| `5_Membresias.csv` | GroupSam, MemberSam, MemberClass, MemberDistinguishedName |
+| `5_Membresias.csv` | GroupSam, MemberSam, MemberClass, MemberDistinguishedName, MemberSid |
 | `metadata.xml` | OldDomainFQDN, OldDomainDN |
 | `resultado_AAAAMMDD_HHMMSS.csv` | Object, Type, Status, Message (informe de la importación) |
 | `simulacion_AAAAMMDD_HHMMSS.csv` | Igual que el informe, con estado `Simulado` (`-WhatIf`) |
@@ -205,27 +207,37 @@ prueba con mocks de los cmdlets de AD. Todo se ejecuta **sin dominio y sin el m�
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Path .\tests -Output Detailed"
 ```
 
-- **100 pruebas Pester 5.7.1**:
+- **143 pruebas Pester 5.7.1**:
   - lógica pura: traducción de etiquetas del dominio (límite de palabra, mayúsculas,
     idempotencia), saneado y truncado de `sAMAccountName` y de CN, desambiguación de SAM
     (`Resolve-UniqueSamAccountName`), rutas de OU con comas escapadas, valor de RDN
     (`Get-RdnValue`), detección de grupos predeterminados por SID y de OUs simuladas,
-    requisitos y validación de la contraseña inicial, resolución de membresías y resumen del
-    informe;
+    requisitos y validación de la contraseña inicial, resolución de membresías (incluido el
+    mapeo de grupos integrados por SID) y resumen del informe;
+  - exclusiones de extracción: `Test-RutaExchangeSistema`, `Test-CuentaIIS`,
+    `Test-CuentaExchange`, `Test-GrupoExchange`, `Test-GrupoIIS` y `Get-GrupoIntegradoKey`;
   - importación simulada con stubs de AD (`tests/ADStubs.ps1`): `-WhatIf` sin escrituras ni
     petición de contraseña y sin consultar OUs simuladas, importación real con propiedades y
     membresías (contactos con `Set-ADGroup`), colisión de SAM truncados, saneado de contactos y
     OU con caracteres especiales, rollback que desprotege las OUs antes de borrarlas, fallo
-    inyectado y transcript;
+    inyectado y transcript, resolución de grupos integrados por RID y omisión de CN duplicados
+    entre contactos, grupos y usuarios;
   - extracción remota simulada: membresías de contactos desde el atributo `Member`, `TargetOU`
-    con comas escapadas y exclusión de grupos predeterminados del dominio.
+    con comas escapadas, exclusión de grupos predeterminados del dominio, exclusión de objetos
+    de Exchange/IIS y columna `MemberSid`.
 - **Integración** con las muestras de `examples/synthetic/`: OUs sin etiquetas del origen, SAM
   válidos y únicos, usuario deshabilitado, todas las membresías resueltas e informe con los
   estados esperados.
 - Las pruebas de `Import-LocalData` y `Export-RemoteData` usan mocks de los cmdlets de
-  `ActiveDirectory`. Además, la v2.4.0 se probó de extremo a extremo en un laboratorio aislado
-  con datos sintéticos (`origen.test` / `destino.test`): extracción, simulación `-WhatIf`,
-  importación real y rollback.
+  `ActiveDirectory`. Además, la v2.5.0 se probó de extremo a extremo el 21/12/2026 en un
+  laboratorio aislado con datos sintéticos (`origen.test` / `destino.test`): extracción,
+  simulación `-WhatIf`, rollback controlado e importación real, primero con los datos base
+  (60 `OK` + 1 `Omitido`) y después con una ampliación sintética para las novedades v2.5
+  (64 `OK` + 2 `Omitido`, rollback 42/42, 0 `Error`). Además, el 22/12/2026 se hizo una
+  **comprobación de solo lectura contra un origen real** (sin escribir en AD): la extracción con
+  la lógica v2.5.0 excluyó los grupos y cuentas de Exchange/IIS esperados, generó `MemberSid`
+  para todas las membresías y resolvió las membresías de grupos integrados por RID. No es una
+  prueba de extremo a extremo en producción.
 
 Para probar sin ejecutar el menú, el script se carga con dot-sourcing y no tiene efectos secundarios:
 
@@ -243,9 +255,9 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 | Contraseñas originales | Se sustituyen por la contraseña inicial |
 | Cuentas de equipo | No se migran equipos; sus membresías se reportan como `Omitido` |
 | SIDHistory | Los permisos NTFS del origen no aplican |
-| Buzones de Exchange | Solo se migran grupos de distribución |
+| Objetos de Exchange/IIS | No se migran sus contenedores, grupos de Exchange, `IIS_WPG` ni cuentas `IUSR_*`/`IWAM_*`/`exch*`/buzones de sistema: se excluyen en la extracción |
 | `manager`, `proxyAddresses`, `primaryGroupID`, `extensionAttribute*` | No se copian |
-| Cuentas gMSA/MSA y de servicio | Se migran como cuentas normales: debe tratarse aparte |
+| Cuentas gMSA/MSA y de servicio no reconocidas | Se migran como cuentas normales: debe tratarse aparte |
 | Rollback incompleto | Solo borra objetos creados por la ejecución; no quita miembros añadidos a grupos preexistentes |
 | Dominios del mismo bosque | No probado |
 
@@ -263,6 +275,7 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 
 ## Documentación
 
+- [`docs/caso-de-estudio.md`](docs/caso-de-estudio.md) — caso de estudio para portafolio (problema, decisiones, pruebas)
 - [`docs/arquitectura.md`](docs/arquitectura.md) — diseño y flujo
 - [`docs/auditoria.md`](docs/auditoria.md) — revisión técnica y hallazgos
 - [`docs/roadmap.md`](docs/roadmap.md) — siguientes versiones
@@ -278,6 +291,7 @@ Integración continua: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ej
 - **v2.3.1 (aplicada)** — comprobación de credenciales canceladas y de OU destino inexistente antes de crear cada usuario
 - **v2.3.2 (aplicada)** — funciones puras con parámetros, carga sin dominio (dot-sourcing sin menú), comprobaciones de requisitos en tiempo de ejecución, versión en variable única, 65 pruebas Pester y CI con PSScriptAnalyzer
 - **v2.4 (aplicada)** — simulación con `-WhatIf` en los siete puntos de escritura, transcript de sesión, rollback de objetos creados y corrección de los cuatro hallazgos de la auditoría §13 (SAM de grupo a 20, desambiguación de SAM, saneado de contactos y nombre de OU desde el RDN)
+- **v2.5 (aplicada)** — exclusión de objetos de Exchange/IIS en la extracción, columna `MemberSid` y mapeo de grupos integrados por RID, y control de CN duplicados entre contactos, grupos y usuarios
 - **v3.0** — GUI WPF para administradores noveles
 - **v3.1** — migración de perfiles de usuario
 

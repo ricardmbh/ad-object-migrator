@@ -3,6 +3,64 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El proyecto usa [versionado semántico](https://semver.org/lang/es/) `MAJOR.MINOR.PATCH`.
 
+## [2.5.0] - 2026-12-21
+
+Versión centrada en la limpieza de objetos que no deben migrarse y en el mapeo de grupos
+integrados por SID, más la prevención de CN duplicados entre tipos de objeto.
+
+### Añadido
+
+- **Exclusión de objetos de sistema de Exchange y de cuentas IIS en la extracción**
+  (`Export-RemoteData`): se omiten las OUs/contactos/grupos que cuelgan de
+  `CN=Microsoft Exchange System Objects` o `OU=Microsoft Exchange Security Groups`, los grupos
+  de Exchange estándar (incluidos los heredados de Exchange 5.5/2003), el grupo `IIS_WPG` y las
+  cuentas `IUSR_*`/`IWAM_*`, `exchserviceacc`/`exch*` y los buzones de sistema
+  (`SystemMailbox*`, `HealthMailbox*`, `DiscoverySearchMailbox*`). Tampoco se exportan las
+  membresías de los grupos excluidos.
+- **Columna `MemberSid` en `5_Membresias.csv`**: la extracción lee `ObjectSid` del miembro con
+  `Get-ADObject -Properties SamAccountName, ObjectSid` (o escribe solo la cabecera si no hay
+  membresías).
+- **Mapeo de grupos integrados por RID** (`Get-GrupoIntegradoKey`, `Resolve-GrupoIntegradoDestino`):
+  los miembros que son grupos integrados del dominio (`S-1-5-21-...-RID`) o locales
+  (`S-1-5-32-RID`) se resuelven en destino por su SID real, no por el nombre visible, de modo que
+  los nombres localizados (`Usuarios del dominio`, `Administradores`, etc.) no impiden la
+  membresía. Si el grupo no se puede resolver en destino, la membresía queda `Omitido` con
+  motivo, no como `Error`.
+- **Control de CN duplicados en la importación** (`Import-LocalData`): contactos, grupos y
+  usuarios comparten una reserva de CN por OU destino (`$cnUsados`). Si dos objetos de la misma
+  importación producirían el mismo CN en la misma OU, el segundo queda `Omitido`; la búsqueda en
+  destino pasa a ser `Get-ADObject -Filter "Name -eq '...'"` sin limitarla a contactos, y si el
+  CN lo ocupa un objeto de otra clase se omite para no duplicarlo.
+- Funciones puras `Test-RutaExchangeSistema`, `Test-CuentaIIS`, `Test-CuentaExchange`,
+  `Test-GrupoExchange` y `Test-GrupoIIS`, cubiertas por pruebas Pester.
+- **Tests:** 143 pruebas Pester (antes 100), con las nuevas funciones, la extracción con
+  exclusiones, el mapeo de integrados y los conflictos de CN.
+
+### Cambiado
+
+- `Resolve-MembershipTarget` acepta `-MemberSid` y `-BuiltinMap`; el mapeo de integrados se
+  consulta después de los mapas de usuarios y grupos de la importación y antes de clasificar el
+  miembro como cuenta de equipo u objeto no creado.
+- Versión del script a `2.5.0`.
+
+### Limitaciones conocidas
+
+- La suite Pester se ejecuta con mocks. La v2.5.0 se probó además de extremo a extremo el
+  21/12/2026 en un laboratorio aislado (`origen.test` / `destino.test`) con datos sintéticos,
+  incluida una fase con grupos integrados por SID, colisión de CN entre contactos y señuelos
+  de Exchange/IIS; no es una prueba de producción.
+- El 22/12/2026 se comprobó además la extracción de solo lectura contra un origen real (sin
+  escribir en AD): se excluyeron los grupos y cuentas de Exchange/IIS esperados, todas las
+  membresías salieron con `MemberSid` y los grupos integrados quedaron identificables por RID.
+  Esta comprobación no ejecuta la importación ni constituye una prueba de producción de extremo
+  a extremo.
+- Las cachés exportadas con versiones anteriores no tienen `MemberSid`; para que el mapeo de
+  grupos integrados funcione hay que volver a extraer con la v2.5.0.
+- El mapeo `builtin:RID` (grupos locales integrados como `Administradores`) está cubierto por
+  Pester; en el laboratorio no se pudo anidar un grupo `Builtin` en un grupo DomainLocal porque
+  AD lo rechaza, así que allí solo se ejercitó el mapeo `domain:RID` (`Usuarios del dominio` y
+  `Equipos del dominio`).
+
 ## [2.4.0] - 2026-12-15
 
 Versión de simulación, trazabilidad y rollback, más los cuatro arreglos detectados al
